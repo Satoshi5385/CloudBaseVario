@@ -42,6 +42,7 @@ idf_component_register(
         "platform/gps_l96.c"
         "platform/icm42688_hxy.c"
         "platform/imu_calibration_storage.c"
+        "platform/msc_file_sync.c"
         "platform/sensor_bus.c"
         "platform/safe_stop_wake.c"
         "platform/system_io.c"

@@ -9,6 +9,9 @@ MSC = (ROOT / "components/esp_tinyusb/tinyusb_msc.c").read_text(
 TINYUSB = (ROOT / "components/esp_tinyusb/tinyusb.c").read_text(
     encoding="utf-8"
 )
+USB_SERVICE = (ROOT / "SRC/platform/usb_device_service.c").read_text(
+    encoding="utf-8"
+)
 SDKCONFIG_DEFAULTS = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
 
 
@@ -110,6 +113,16 @@ class UsbMscEjectDurabilityTests(unittest.TestCase):
         )
         self.assertIn("msc_storage_request_mount", eject)
         self.assertIn("return false;", eject)
+        self.assertLess(
+            eject.index("msc_storage_sync_lun(lun)"),
+            eject.index("TINYUSB_MSC_STORAGE_MOUNT_APP"),
+        )
+        self.assertLess(
+            eject.index("TINYUSB_MSC_STORAGE_MOUNT_APP"),
+            eject.index("p_msc_driver->dynamic.eject_cb("),
+        )
+        self.assertIn("TINYUSB_MSC_STORAGE_MOUNT_USB", eject)
+        self.assertIn("SCSI_CODE_ASC_WRITE_FAULT", eject)
         self.assertIn("msc_storage_sync_lun(lun)", scsi)
         self.assertIn("ret = -1;", scsi)
 
@@ -127,6 +140,65 @@ class UsbMscEjectDurabilityTests(unittest.TestCase):
         self.assertIn("msc_storage_mount_to_app();", unmount)
         self.assertIn("msc_storage_request_mount", mount_all)
         self.assertIn("ESP_ERR_NOT_FINISHED", mount_all)
+
+    def test_only_normal_eject_commits_two_files(self) -> None:
+        files = function_body(
+            USB_SERVICE,
+            "static esp_err_t normal_commit_files(void) {",
+            "static esp_err_t normal_eject_commit(tinyusb_msc_storage_handle_t handle,\n"
+            "                                      void *arg) {",
+        )
+        commit = function_body(
+            USB_SERVICE,
+            "static esp_err_t normal_eject_commit(tinyusb_msc_storage_handle_t handle,\n"
+            "                                      void *arg) {",
+            "static esp_err_t initialize_storage_service(",
+        )
+        self.assertIn('"setting.json"', files)
+        self.assertIn('"mc_data.json"', files)
+        self.assertNotIn("UPDATE.BIN", files)
+        self.assertIn("ret = normal_commit_files();", commit)
+        self.assertLess(
+            commit.index("ret = normal_commit_files();"),
+            commit.index("usb_diagnostics.durable_eject_count++"),
+        )
+        install = function_body(
+            USB_SERVICE,
+            "static esp_err_t initialize_storage_service(",
+            "static esp_err_t create_msc_storage(",
+        )
+        self.assertIn("if (normal_mode)", install)
+        self.assertIn("driver_config.eject_callback = normal_eject_commit", install)
+
+    def test_usb_stop_saves_only_after_accepted_writes_and_app_mount(self) -> None:
+        stop = function_body(
+            USB_SERVICE,
+            "esp_err_t usb_device_stop(void) {",
+            "esp_err_t usb_device_enable_msc(void) {",
+        )
+        self.assertLess(
+            stop.index("tinyusb_msc_stop_host_io("),
+            stop.index("TINYUSB_MSC_STORAGE_MOUNT_APP"),
+        )
+        self.assertLess(
+            stop.index("TINYUSB_MSC_STORAGE_MOUNT_APP"),
+            stop.index("save_result = normal_stop_commit();", stop.index("if (owner ==")),
+        )
+        self.assertLess(
+            stop.index("save_result = normal_stop_commit();", stop.index("if (owner ==")),
+            stop.index("tinyusb_driver_uninstall();"),
+        )
+        self.assertIn("if (normal_stop_save_pending)", stop)
+
+    def test_vbus_loss_retries_failed_flash_save(self) -> None:
+        lifecycle = function_body(
+            USB_SERVICE,
+            "esp_err_t usb_device_update_vbus(void) {",
+            "esp_err_t usb_device_stop(void) {",
+        )
+        self.assertIn("retry_stop_save = normal_stop_save_pending;", lifecycle)
+        self.assertIn("if (!driver_ready && !retry_stop_save)", lifecycle)
+        self.assertIn("return usb_device_stop();", lifecycle)
 
 if __name__ == "__main__":
     unittest.main()

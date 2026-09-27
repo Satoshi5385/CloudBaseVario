@@ -89,6 +89,9 @@ run_host_c_tests() (
     compile_and_run test_usb_storage_policy \
         -I SRC tests/test_usb_storage_policy.c \
         SRC/domain/usb_storage_policy.c
+    compile_and_run test_msc_file_sync \
+        -D_POSIX_C_SOURCE=200809L -I tests/host_stubs -I SRC \
+        tests/test_msc_file_sync.c SRC/platform/msc_file_sync.c
     compile_and_run test_watchdog_recovery_policy \
         -I SRC tests/test_watchdog_recovery_policy.c \
         SRC/domain/watchdog_recovery_policy.c

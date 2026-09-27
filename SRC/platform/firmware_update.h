@@ -69,6 +69,13 @@ esp_err_t firmware_update_process_boot(bool external_power_present,
  */
 esp_err_t firmware_update_process_recovery(bool external_power_present);
 
+/** Apply UPDATE.BIN after a durable normal-mode PSRAM safe eject. */
+esp_err_t firmware_update_process_normal_psram(void);
+
+/** Record a normal-mode OTA setup failure before image processing starts. */
+esp_err_t firmware_update_record_normal_failure(esp_err_t error,
+                                                const char *reason);
+
 /** Start the ten-second first-boot rollback confirmation gate if required. */
 esp_err_t firmware_update_begin_confirmation(void);
 

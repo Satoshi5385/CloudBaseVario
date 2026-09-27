@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 #include "app/app_resources.h"
 #include "app/app_tasks.h"
@@ -76,6 +77,8 @@
 #define USB_VBUS_STABLE_MS UINT32_C(30)
 #define USB_LIFECYCLE_DRAIN_RETRY_MS UINT32_C(50)
 #define USB_LIFECYCLE_ERROR_RETRY_MS UINT32_C(1000)
+#define NORMAL_OTA_TASK_STACK_BYTES UINT32_C(8192)
+#define NORMAL_OTA_QUIESCE_TIMEOUT_MS UINT32_C(1000)
 
 #define SENSOR_PUBLICATION_PERIOD_US INT64_C(10000)
 #define SENSOR_STALE_TIMEOUT_US INT64_C(100000)
@@ -3229,6 +3232,19 @@ static void console_diag_status(void) {
         usb.psram_read_bytes, usb.psram_write_count,
         usb.psram_write_error_count, usb.psram_written_bytes,
         serial_monitor_drop_count);
+    const char *normal_medium = "NONE";
+    if (usb.normal_psram_ready) {
+        normal_medium = "PSRAM";
+    }
+    console_writef(
+        "MSC normal_medium=%s private_config=%d durable_ejects=%" PRIu32
+        " eject_save=%s stop_saves=%" PRIu32
+        " stop_save=%s stop_retry=%d\r\n",
+        normal_medium,
+        usb.private_config_ready, usb.durable_eject_count,
+        esp_err_to_name(usb.last_eject_save_result),
+        usb.stop_save_count, esp_err_to_name(usb.last_stop_save_result),
+        usb.stop_save_pending);
     console_writef(
         "UPDATE state=%s error=%s size=%" PRIu32
         " written=%" PRIu32 " source=%s digest_verified=%d"
@@ -3453,6 +3469,51 @@ static void console_process_line(char *line) {
     }
 }
 
+static void normal_ota_task(void *context) {
+    esp_err_t ret;
+    usb_device_diagnostics_t diagnostics = {0};
+
+    (void) context;
+    ret = watchdog_service_register_current(WATCHDOG_ACTOR_STARTUP);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "normal OTA watchdog registration failed: %s",
+                 esp_err_to_name(ret));
+        (void) firmware_update_record_normal_failure(
+            ret, "normal OTA watchdog unavailable");
+        app_tasks_end_storage_mode(NULL);
+        vTaskDelete(NULL);
+        return;
+    }
+    if (!app_tasks_begin_storage_mode(NORMAL_OTA_QUIESCE_TIMEOUT_MS, NULL)) {
+        ESP_LOGE(TAG, "normal OTA worker quiesce timed out");
+        (void) firmware_update_record_normal_failure(
+            ESP_ERR_TIMEOUT, "normal OTA worker quiesce timeout");
+        app_tasks_end_storage_mode(NULL);
+        (void) watchdog_service_unregister_current(WATCHDOG_ACTOR_STARTUP);
+        vTaskDelete(NULL);
+        return;
+    }
+    /* Keep shutdown deferred while the USB task sends the eject response. */
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    usb_device_get_diagnostics(&diagnostics);
+    if (app_stop_requested() ||
+        diagnostics.storage_owner != USB_STORAGE_APP_OWNED ||
+        !usb_device_vbus_present()) {
+        app_tasks_end_storage_mode(NULL);
+        (void) watchdog_service_unregister_current(WATCHDOG_ACTOR_STARTUP);
+        vTaskDelete(NULL);
+        return;
+    }
+    ret = firmware_update_process_normal_psram();
+    if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
+        ESP_LOGW(TAG, "normal PSRAM update rejected: %s",
+                 esp_err_to_name(ret));
+    }
+    app_tasks_end_storage_mode(NULL);
+    (void) watchdog_service_unregister_current(WATCHDOG_ACTOR_STARTUP);
+    vTaskDelete(NULL);
+}
+
 void app_console_worker_task(void *context) {
     QueueHandle_t queue = app_resources_diagnostic_queue();
     EventGroupHandle_t event_group = app_resources_event_group();
@@ -3474,16 +3535,55 @@ void app_console_worker_task(void *context) {
     esp_err_t previous_usb_lifecycle_error = ESP_OK;
     int64_t next_monitor_us = 0;
     int64_t next_gps_heartbeat_us = 0;
+    uint32_t last_durable_eject_count = 0U;
 
     (void) context;
     ESP_LOGI(TAG, "console_task started on core %d", xPortGetCoreID());
     next_monitor_us = esp_timer_get_time() + SERIAL_MONITOR_PERIOD_US;
+    {
+        usb_device_diagnostics_t diagnostics = {0};
+        usb_device_get_diagnostics(&diagnostics);
+        last_durable_eject_count = diagnostics.durable_eject_count;
+    }
 
     for (;;) {
         int64_t now_us = esp_timer_get_time();
         bool connected;
         bool vbus_present = usb_device_vbus_present();
         uint32_t poll_ms = CONSOLE_DISCONNECTED_POLL_MS;
+
+        {
+            usb_device_diagnostics_t diagnostics = {0};
+            struct stat update_file;
+
+            usb_device_get_diagnostics(&diagnostics);
+            if (diagnostics.durable_eject_count !=
+                last_durable_eject_count) {
+                last_durable_eject_count = diagnostics.durable_eject_count;
+                  if (!app_stop_requested() &&
+                      diagnostics.storage_owner == USB_STORAGE_APP_OWNED &&
+                      stat("/msc/UPDATE.BIN", &update_file) == 0 &&
+                      S_ISREG(update_file.st_mode)) {
+                      /* Defer power-off before the new task can be scheduled. */
+                      if (event_group != NULL) {
+                          (void) xEventGroupSetBits(
+                              event_group, APP_EVENT_STORAGE_MODE_REQUEST);
+                      }
+                      if (xTaskCreatePinnedToCore(
+                              normal_ota_task, "normal_ota",
+                              NORMAL_OTA_TASK_STACK_BYTES, NULL, 4U, NULL,
+                              0) != pdPASS) {
+                          ESP_LOGE(TAG, "normal OTA task creation failed");
+                          (void) firmware_update_record_normal_failure(
+                              ESP_ERR_NO_MEM, "normal OTA task unavailable");
+                          if (event_group != NULL) {
+                              (void) xEventGroupClearBits(
+                                  event_group, APP_EVENT_STORAGE_MODE_REQUEST);
+                          }
+                      }
+                  }
+            }
+        }
 
         if (app_stop_requested()) {
             system_snapshot_t final_system = {0};
@@ -3536,7 +3636,7 @@ void app_console_worker_task(void *context) {
                         lifecycle_ret);
                 }
                 previous_usb_lifecycle_error = lifecycle_ret;
-                if (vbus_present) {
+                if (vbus_present || lifecycle_ret != ESP_ERR_NOT_FINISHED) {
                     poll_ms = USB_LIFECYCLE_ERROR_RETRY_MS;
                 } else {
                     poll_ms = USB_LIFECYCLE_DRAIN_RETRY_MS;

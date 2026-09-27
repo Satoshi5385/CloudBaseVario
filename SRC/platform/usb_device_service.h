@@ -33,6 +33,13 @@ typedef struct {
     uint32_t attach_count;
     uint32_t detach_count;
     uint32_t host_release_count;
+    uint32_t durable_eject_count;
+    esp_err_t last_eject_save_result;
+    uint32_t stop_save_count;
+    esp_err_t last_stop_save_result;
+    bool stop_save_pending;
+    bool normal_psram_ready;
+    bool private_config_ready;
     uint32_t mount_failure_count;
     uint32_t format_required_count;
     uint32_t rx_error_count;
@@ -69,9 +76,11 @@ typedef void (*usb_storage_mode_end_cb_t)(void *arg);
 typedef void (*usb_storage_progress_cb_t)(void *arg);
 
 /**
- * @brief Prepare the shared FAT volume and load parameters before USB starts.
+ * @brief Mount private config Flash and prepare the normal PSRAM MSC volume.
  *
- * A blank or damaged volume is never formatted by runtime firmware.
+ * A blank or damaged config volume is never formatted by runtime firmware.
+ * The 4 MiB PSRAM FAT is newly created for each boot and remains APP-owned
+ * until normal MSC exposure is explicitly enabled.
  * @p progress_cb is called between bounded storage operations and may be NULL.
  */
 esp_err_t usb_device_storage_init(app_config_profiles_t *profiles,
@@ -104,9 +113,9 @@ esp_err_t usb_device_start_recovery(void);
  * @brief Match the normal application TinyUSB lifecycle to the raw VBUS input.
  *
  * Starts the TinyUSB task, PHY, and CDC when VBUS is present. When VBUS is
- * absent, stops them only after the existing MSC write/ownership checks allow
- * shutdown. The Flash-backed application FAT and its sleeping MSC write worker
- * remain initialized.
+ * absent, waits for accepted MSC writes, takes APP ownership, saves readable
+ * normal-mode settings to private Flash, and stops the USB task and PHY. The
+ * private config FAT and PSRAM MSC remain initialized.
  *
  * @return ESP_OK when the requested state is reached, or a retryable/error
  *         result from USB startup or the safe shutdown path.
@@ -116,8 +125,9 @@ esp_err_t usb_device_update_vbus(void);
 /**
  * @brief Stop the application TinyUSB task and PHY without deleting FAT/MSC storage.
  *
- * The call is idempotent, but refuses to stop while an MSC write session is
- * active or a write remains pending.
+ * The call refuses to stop while an MSC write session or accepted write remains.
+ * A failed Flash save is reported and retried on a later call while PSRAM is
+ * still powered. USB shutdown still proceeds after a save failure.
  */
 esp_err_t usb_device_stop(void);
 
@@ -151,7 +161,7 @@ void usb_device_set_storage_mode_callbacks(
 /** Return true from the first WRITE(10) until one second of write inactivity. */
 bool usb_device_storage_mode_active(void);
 
-/** Save parameters while the application owns the FAT volume. */
+/** Save parameters to private Flash, then mirror to APP-owned PSRAM MSC. */
 esp_err_t usb_device_save_config(const app_config_profiles_t *profiles);
 
 /** Load the private per-unit IMU calibration while the app owns the FAT. */
@@ -179,7 +189,7 @@ bool usb_device_bus_active(void);
 bool usb_device_vbus_present(void);
 
 /**
- * @brief Lock the application-owned FAT volume for a bounded operation.
+ * @brief Lock private Flash and application-owned PSRAM for a bounded operation.
  *
  * Returns ESP_ERR_INVALID_STATE while the host owns the MSC LUN.
  */
@@ -188,8 +198,11 @@ esp_err_t usb_device_storage_begin_app_io(uint32_t timeout_ms);
 /** Release a successful usb_device_storage_begin_app_io() call. */
 void usb_device_storage_end_app_io(void);
 
-/** Return the mounted application path. */
+/** Return the normal PSRAM MSC mount path. */
 const char *usb_device_storage_mount_path(void);
+
+/** Refresh the visible OTA result from private Flash while APP owns MSC. */
+esp_err_t usb_device_refresh_update_result(void);
 
 /** Return the recovery-only PSRAM FAT mount path. */
 const char *usb_device_recovery_mount_path(void);

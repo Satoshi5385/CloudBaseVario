@@ -41,7 +41,15 @@ The local component also adds `tinyusb_msc_new_storage_psram()`. The backend
 registers a caller-owned byte-addressable PSRAM buffer with FatFs, validates
 the complete LBA/offset/length range for every request, and keeps TinyUSB's
 existing 4 KiB internal DMA-capable transfer buffer between USB and PSRAM.
-CloudBaseVario uses this backend only for the volatile recovery LUN.
+CloudBaseVario uses this backend for both the volatile normal `CBVARIO` LUN
+and the independent recovery `CBVUPDATE` LUN. The normal MSC driver has an
+optional eject callback: after accepted writes drain and FAT returns to APP
+ownership, it synchronously persists the two configuration files before SCSI
+reports successful removal. Failure restores USB ownership and returns a SCSI
+write fault so the host can retry. Recovery leaves this callback unset.
+On ordinary USB disconnect or application USB shutdown, the application first
+drains accepted writes and mounts PSRAM for itself, then checks the FAT and
+copies readable settings to private Flash. This path does not trigger OTA.
 Formatting always passes the allocated FatFs drive name to `f_mkfs()` and
 force-mounts that same drive afterward. This is required because recovery keeps
 the private config Flash on drive 0 while the PSRAM disk uses drive 1; an empty

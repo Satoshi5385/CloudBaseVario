@@ -89,7 +89,7 @@ class RecoveryModePolicyTests(unittest.TestCase):
             "static esp_err_t start_usb_device",
         )
 
-        self.assertIn("initialize_storage_service();", recovery_storage)
+        self.assertIn("initialize_storage_service(false);", recovery_storage)
         self.assertIn("tinyusb_msc_new_storage_psram", recovery_storage)
         self.assertIn("heap_caps_calloc(", recovery_storage)
         self.assertIn("MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT", recovery_storage)

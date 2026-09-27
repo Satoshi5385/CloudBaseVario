@@ -138,7 +138,7 @@ stateDiagram-v2
 
 #### 起動サウンド
 
-SW1の1秒長押し成立直後、またはOTA pending-verify起動で緑LEDを100 %にした直後に、`app_main`が電源ONを示す起動サウンドを同期的に1回再生する。起動サウンドは現在選択されている音量、デューティ50 %で、700 Hzを180 ms鳴動、80 ms無音、1200 Hzを120 ms鳴動する。全長は380 msとし、共有FAT、USB、センサーおよび通常taskの初期化より前に再生する。
+SW1の1秒長押し成立直後、またはOTA pending-verify起動で緑LEDを100 %にした直後に、`app_main`が電源ONを示す起動サウンドを同期的に1回再生する。起動サウンドは現在選択されている音量、デューティ50 %で、700 Hzを180 ms鳴動、80 ms無音、1200 Hzを120 ms鳴動する。全長は380 msとし、設定FlashとPSRAM FAT、USB、センサーおよび通常taskの初期化より前に再生する。
 
 現在音量は`POWER_ON_WAIT`と並行して専用NVSから復元し、SW1短押しで更新する消音・小・中・大の4段階とする。小・中・大はそれぞれPAM8904Eの1倍・2倍・3倍モードとし、消音では起動サウンドを鳴らさず、待ち時間を追加せず再生完了として扱う。NVS未作成、不正、読込み失敗または回復要求では既定の小音量を使う。通常の音声taskは未起動であるため、起動サウンドとリフト音、シンク音または予測ブザーを同時に出力してはならない。
 
@@ -213,8 +213,8 @@ BMP581の割り込み端子は `PIN_INT_BMP`（GPIO21）とする。INT出力は
 - 3軸加速度と3軸ジャイロはbig-endianのsigned 16 bitとして復元すること。±8 gは4096 LSB/g、±2000 dpsは0.061 dps/LSBとしてSI単位へ変換すること。
 - GPIO14はHXY INT1の立上りData Ready入力とする。初期化時はGPIO14のISRを登録してから`INT_CFG1`でINT1出力を有効にし、最初のData Ready pulseを取りこぼさないこと。ISRは割り込み時刻と回数を記録して`sensor_task`へtask notificationだけを行い、I2C、姿勢計算、ログ整形またはBLE送信を行わないこと。通知後に読み出した有効サンプルは割り込み時刻とともに固定長32件のリングバッファへ格納し、満杯時は最古サンプルを破棄して計数すること。
 - config FAT直下の`mc_data.json`に有効な個体較正値がない場合は、基板上面を上にして水平静止させ、補正前の基板座標でX/Yが各±0.10 g以内、Zが+0.75～+1.25 g、各軸ジャイロ絶対値3 dps以下、加速度ノルム振動RMSが0.02 g以下となる800連続サンプルから加速度オフセットを求めること。収集時のZ範囲は上向き姿勢を確認する粗い判定とし、個体オフセットの妥当性は800サンプル平均から求めた各軸オフセットが±0.20 g以内であることにより最終判定する。収集中の条件違反では蓄積をやり直し、最終オフセットが範囲外の場合は保存しないこと。
-- 加速度オフセットはセンサ座標で各軸±0.20 g以内とし、`mc_data.json`へ原子的に保存できた後だけ有効化すること。保存までは気圧単独・音・BLEおよびTinyUSB CDC診断を継続する一方、config FATを`APP_OWNED`に維持してMSC媒体を公開しない。保存失敗は2秒間隔で再試行すること。初回較正中にSW3を3秒長押しした場合は、そのbootに限って収集と保存再試行を中止し、未保存候補を破棄してIMUを停止した気圧単独動作へ移ること。スキップ状態をFATまたはNVSへ保存せず、正式buildではMSC媒体を公開し、次回bootでは再び初回較正を要求すること。
-- 通常buildはMSC媒体の公開前にCDCを開始し、校正状態、永続化状態、収集数、確定オフセット、保存結果、Mahony信頼度、振動RMS、実効Kp/KiおよびKi activeを10 Hzモニターまたは`DIAG STATUS`へ出力すること。初回較正と起動時ファイル処理の完了まではconfig FATをESP32側の`APP_OWNED`に維持し、完了後は同一boot中にMSC媒体を公開すること。
+- 加速度オフセットはセンサ座標で各軸±0.20 g以内とし、非公開設定Flashの`mc_data.json`へ原子的に保存できた後だけ有効化すること。保存後にAPP所有のPSRAM表示も同期する。保存までは気圧単独・音・BLEおよびTinyUSB CDC診断を継続する一方、PSRAM FATを`APP_OWNED`に維持してMSC媒体を公開しない。保存失敗は2秒間隔で再試行すること。初回較正中にSW3を3秒長押しした場合は、そのbootに限って収集と保存再試行を中止し、未保存候補を破棄してIMUを停止した気圧単独動作へ移ること。スキップ状態をFATまたはNVSへ保存せず、正式buildではMSC媒体を公開し、次回bootでは再び初回較正を要求すること。
+- 通常buildはMSC媒体の公開前にCDCを開始し、校正状態、永続化状態、収集数、確定オフセット、保存結果、Mahony信頼度、振動RMS、実効Kp/KiおよびKi activeを10 Hzモニターまたは`DIAG STATUS`へ出力すること。初回較正と起動時ファイル処理の完了まではPSRAM FATをESP32側の`APP_OWNED`に維持し、完了後は同一boot中にMSC媒体を公開すること。設定Flashは常に非公開とする。
 - 有効な加速度オフセットを生のセンサ加速度から減算してから基板座標へ変換すること。センサ交換または再較正時はMSC上で`mc_data.json`を削除し、安全な取り外し後に再起動すること。
 - 加速度補正後は、加速度ノルム0.9～1.1 gかつ各軸ジャイロ絶対値3 dps以下の連続サンプルで起動毎の静止ジャイロ較正を行うこと。水平や特定姿勢を要求せず、既定の完了条件は200サンプルとし、途中で静止条件を外れた場合は蓄積をやり直すこと。
 - 静止加速度からroll/pitchを初期化し、ジャイロ積分と加速度の重力方向補正を行う6DoF姿勢推定を200 Hzサンプルの実時刻差で更新すること。姿勢推定はIMU割り込みでは実行せず、BMP581サンプルの読出し後に、そのBMP581割り込み時刻以前のバッファ済みIMUサンプルを順番に処理すること。BMP581処理は次のIMUを待たないこと。磁気センサーを使用しないためyawは絶対方位として扱わないこと。
@@ -371,11 +371,11 @@ $LK8EX1,<pressure_pa>,99999,<vario_cm_s>,<temperature_c>,<battery>,*<checksum>\r
 - VBUSがGPIO42で30 ms連続してHighと確認された場合だけ、TinyUSB device taskとUSB PHYを開始する。VBUSがLowの間はCDCを初期化せず、TinyUSB device taskとUSB PHYを停止する。再接続時はCDCを再初期化し、起動時のOTA確認および加速度較正gateが完了済みならMSC媒体も再公開する。
 - VBUS消失を30 ms連続して確認した場合は、新規MSC I/Oを閉じ、受理済みWRITEの完了、storage作業モード終了およびAPP所有権復帰を待ってからTinyUSB device taskとUSB PHYを停止する。設定FATと通知待ち中のMSC書込みworkerは維持し、ESP32側からの設定読込み・保存を継続する。
 - TinyUSB device task `TinyUSB`はcore0固定、priority 6、stack 4096 byteとする。MSC storage worker `tinyusb_msc_io`はaffinityなし、priority 5、stack 4096 byteとし、VBUSがLowで`TinyUSB`を停止している間もstorage objectとともに維持する。CDC RX/TX/endpoint bufferは512/4096/512 byte、MSC転送bufferは4096 byteとする。
-- CDCはESP-IDF log、10 Hzテレメトリーおよびコマンドコンソールを提供する。MSCは4 MiB共有FATを公開する。
+- CDCはESP-IDF log、10 Hzテレメトリーおよびコマンドコンソールを提供する。通常MSCは4 MiBのPSRAM FAT `CBVARIO`だけを公開し、設定Flashは公開しない。
 - MSC class driverはFAT mountより先に初期化する。FATをmountできない場合はLUNへmediaを登録せず、CDC + MSC descriptorを維持してSCSI要求へ「メディアなし」として応答する。未初期化のMSC class callbackをhostへ公開してはならない。
 - FAT mount失敗時もTinyUSB CDC、センサー、推定、音声およびBLEを継続する。MSC class driver自体を初期化できない場合はTinyUSB compositeを開始せず、USB以外の主要機能を継続する。
 - self-powered deviceとしてGPIO42をVBUS監視に使用する。CDCまたはMSCがhostに接続している間はLight-sleepへ移行しない。
-- `DIAG STATUS`はBOARD identity、製品serial、ESP MAC、firmware identity、TinyUSB driver、CDC、MSC class driver、MSC media、DTR、VBUS、FAT所有者、最後のstorage error、mount失敗、MSC作業モード、pending write、書込み回数・byte数・エラー数、休止timeout数、直近／最大実書込み時間、リカバリー媒体、RAMディスク容量、PSRAM確保前後の空き・最大連続block・確保error・read/write件数／byte数／error数、設定読込み・保存結果、スイッチ設定のNVS読込み元・現在値・dirty・直近load/save結果・失敗回数、OTA状態、およびWatchdog状態を表示する。firmware identityは手動管理versionと7桁Git hashを分離して示し、OTA診断では入力source、転送中digest照合結果、対象imageのversion、hashおよび64桁ELF SHA-256 fingerprintも区別する。Watchdog診断にはreset reason、boot action、5分window内の復帰回数、ACTIVE継続時間、前回boot stage、heartbeatから推定した停止task、登録／給餌失敗回数およびRTC記録の有効性を含める。OTA診断には外部給電、電池測定値、およびPSRAM更新のVBUS許可結果を含める。
+- `DIAG STATUS`はBOARD identity、製品serial、ESP MAC、firmware identity、TinyUSB driver、CDC、MSC class driver、MSC media、DTR、VBUS、FAT所有者、最後のstorage error、mount失敗、通常PSRAM媒体、非公開設定Flashの可用性、安全な取り外しの保存成功回数と直近保存結果、USB停止時の保存成功回数・直近結果・再試行状態、MSC作業モード、pending write、書込み回数・byte数・エラー数、休止timeout数、直近／最大実書込み時間、リカバリー媒体、RAMディスク容量、PSRAM確保前後の空き・最大連続block・確保error・read/write件数／byte数／error数、設定読込み・保存結果、スイッチ設定のNVS読込み元・現在値・dirty・直近load/save結果・失敗回数、OTA状態、およびWatchdog状態を表示する。firmware identityは手動管理versionと7桁Git hashを分離して示し、OTA診断では入力source、転送中digest照合結果、対象imageのversion、hashおよび64桁ELF SHA-256 fingerprintも区別する。Watchdog診断にはreset reason、boot action、5分window内の復帰回数、ACTIVE継続時間、前回boot stage、heartbeatから推定した停止task、登録／給餌失敗回数およびRTC記録の有効性を含める。OTA診断には外部給電、電池測定値、およびPSRAM更新のVBUS許可結果を含める。
 - MSCへ接続しているだけの状態ではセンサー、音声およびBLEの通常動作を継続する。最初のWRITE(10)を受信したときだけストレージ作業モードへ入り、BMP581／IMU取得、通常音、BLE NotifyおよびCDC 10 Hz自動monitorを休止する。BLE接続とGATT service、CDCコマンド、SW入力、Watchdogおよび電源保持は継続する。
 
 ### コンソールと診断
@@ -437,8 +437,9 @@ monitor GUIはGPS行の受信時刻を独立して管理し、`max(3000 ms, 3 ×
 
 #### 保存領域とUSBインターフェース
 
-- 内蔵Flashに4 MiBの設定・更新共有FAT partitionを設け、512 byte sectorのwear levelling Safety modeを介して使用すること。Bluetooth Controller用NVSとは分離すること。
-- MSCのFlash媒体read/writeは、WLへ渡す各呼出しが512 byte境界を跨がないよう分割すること。4 KiBのMSC転送単位と書込み前の消去範囲は変えず、分割途中のWLエラーはSCSI処理へ返すこと。
+- 内蔵Flashに4 MiBの非公開設定FAT partitionを設け、512 byte sectorのwear levelling Safety modeを介して使用すること。Bluetooth Controller用NVSとは分離すること。USB MSCはFlash媒体を登録しない。
+- 通常起動では4 MiBのPSRAM FATを毎回新規生成し、非公開設定Flashから`setting.json`と`mc_data.json`を配置する。`INFO.TXT`と`setting_editor.html`はPSRAM上に新規生成し、前回の`UPDATE_RESULT.TXT`は非公開Flashから表示用に配置する。PSRAM不足または生成失敗時にFlash MSCへfallbackしない。
+- 通常MSCの安全な取り外しでは、受理済みWRITEの完了とAPP mountを確認してから`setting.json`と`mc_data.json`の変更・削除だけを非公開Flashへ反映する。原文をサイズ上限32 KiB／2 KiBで比較し、無効なJSONも原文のまま保存する。各ファイルは一時ファイルへ書込み、sync・読戻し後に置換する。保存成功まで取り外しを成功応答とせず、失敗時はUSB所有へ戻して再試行可能にする。USB抜去後の電池動作およびUSB接続中のSW1電源OFFでも、受理済みWRITEの排出とAPP mount、PSRAM FATの読取りを確認した後に同じ2ファイルを保存する。PC側の未送信データは保証しない。単なるUSB抜去や電源OFFではOTAを開始しない。
 - runtime firmwareはFATを自動formatせず、起動時のスイッチ操作からもformat APIを呼ばないこと。設定FATの初期化は開発環境から明示的に実行する`idf.py config-flash`だけに限定すること。
 - `config-flash`用FAT imageは`wl_fatfsgen.py`へ`--sector_size 512 --wl_mode safe`を指定して生成すること。build時にimageのWL設定、BPB sector sizeおよびBPB総sector数を検証し、BPB総sector数がSafety WL実行時の`wl_size() / wl_sector_size()`相当と一致しない場合はbuildを失敗させること。4 MiB partitionの実行時容量は8080 sectorとする。
 - ESP32-S3のUSB OTG peripheralと内蔵PHYをTinyUSBで使用し、CDCとMSCを同時に公開する複合デバイスとすること。USB OTGが内蔵PHYを使用している間はUSB Serial/JTAGを同時に使用しないこと。
@@ -450,27 +451,27 @@ monitor GUIはGPS行の受信時刻を独立して管理し、`max(3000 ms, 3 ×
 - ROM download modeによる書込みおよび復旧手段を維持すること。ROM／bootloaderからアプリケーションへ移行してTinyUSBを開始するときのUSB再認識は許容する。
 - FAT領域はESP32アプリケーションとUSB hostが同時にアクセスしてはならない。USB hostへMSCとして公開している間はhostだけが所有し、ESP32側からmount、読込みまたは書込みを行わないこと。
 - USB hostが安全な取り外しを完了し、FAT領域の所有権がESP32側へ戻ったことを確認した後にだけ、ESP32側からファイル操作を再開すること。hostの未flushデータを破壊する可能性があるため、保存目的でMSCを強制切断しないこと。
-- MSCのWRITE(10)はwear levelling領域への実書込みが完了するまでcommandを完了扱いにせず、その後にだけhostへ成功応答すること。SCSI SYNCHRONIZE CACHE(10/16)は受理済みWRITEが0で実媒体mutexを取得できた場合だけ成功応答すること。ejectまたはdetach開始時は新規host I/Oを閉じ、受理済みWRITEが残る場合はAPP側mountを遅延し、実書込みとTinyUSBの非同期完了処理が終わった後にだけ所有権をAPP側へ戻すこと。安全な取り外し完了時にdevice側の遅延書込みを残さないこと。
-- 最初のWRITE(10)では、TinyUSB event taskとは別の専用storage worker `tinyusb_msc_io`からFlash消去前にsensor taskとaudio taskへ休止要求を出して最大100 ms待つ。休止timeout時もWRITEを失敗させず診断を加算する。Wear Levelling実書込みと`tud_msc_async_io_done()`も同workerで実行し、TinyUSB event taskを休止待ちまたはFlash I/Oでblockしない。pending writeが0になってから1秒間新しいWRITEがなければ自動復帰し、安全な取り外しまたはdetach時はpending writeが0なら直ちに復帰する。復帰時はI2C、BMP581、IMUおよび推定器を再初期化し、新しい有効推定値が得られるまで音とBLE LK8EX1 Notifyを再開しない。
+- MSCのWRITE(10)はPSRAM媒体への実書込みとTinyUSBの非同期完了処理が終わるまでcommandを完了扱いにせず、その後にだけhostへ成功応答すること。SCSI SYNCHRONIZE CACHE(10/16)は受理済みWRITEが0で実媒体mutexを取得できた場合だけ成功応答すること。通常モードのejectで未完了WRITEがある場合は失敗応答を返し、APP側mountを予約しないこと。detachと本体のUSB停止では新規host I/Oを閉じ、受理済みWRITEが残る場合はAPP側mountを遅延すること。APP mount後にFATと対象ファイルの読取りを確認し、Flashへ同期してから停止すること。安全な取り外し完了時にdevice側の遅延書込みを残さないこと。
+- 最初のWRITE(10)では、TinyUSB event taskとは別の専用storage worker `tinyusb_msc_io`からsensor taskとaudio taskへ休止要求を出して最大100 ms待つ。休止timeout時もWRITEを失敗させず診断を加算する。PSRAMへの実書込みとTinyUSBの非同期完了通知は同workerで行う。pending writeが0になってから1秒間新しいWRITEがなければ自動復帰し、安全な取り外しまたはdetach時はpending writeが0なら直ちに復帰する。復帰時はI2C、BMP581、IMUおよび推定器を再初期化し、新しい有効推定値が得られるまで音とBLE LK8EX1 Notifyを再開しない。
 - ストレージ作業モード中にSW1電源OFF要求が成立した場合は要求を保持し、pending writeが0となって作業モードを終了した時点から通常の15秒終了期限を開始する。作業モード中の時間は終了期限へ算入しない。移動状態と自動電源OFFの計時は作業中に進めず、復帰時に判定器をresetする。
 
 #### MSCファイルによるファームウェア更新
 
 - Aohazukuシリーズ共通のESP-IDF project nameを `CloudBaseVario-Aohazuku`とする。build成功時に通常のraw `CloudBaseVario-Aohazuku.bin` と同一内容の `UPDATE.UNSIGNED.BIN`を生成し、OTA slot最終4 KiBの認証記録を除く `0x37f000` byteを超える場合はbuildを失敗させる。所有者はリポジトリ外のECDSA P-256秘密鍵でraw applicationを明示的に署名し、固定長署名ヘッダとpayloadからなる `UPDATE.BIN`、および4 KiBの `FIRMWARE.AUTH`を生成する。
 - release versionの正本は `SRC/firmware_version.h` の `CBV_FIRMWARE_VERSION`とし、`major.minor.patch`形式で手動管理する。初期値は`0.1.0`とする。build時のHEADを7桁小文字hexのGit hashとして取得し、dirty suffixは付けず、`esp_app_desc_t.version`へ `<version>+<hash>`形式で格納する。31文字を超える値、形式不正またはGit hashを取得できないbuildは失敗させる。バイナリ内容の識別には別途ELF/application SHA-256を維持する。
-- 利用者向け更新入力はSW2+SW3で起動するPSRAM-backed `CBVUPDATE`の`UPDATE.BIN`だけとする。安全な取り外しでhostからAPPへ所有権が戻り、受理済み書込みが完了した直後に検証・適用する。通常の設定用Flash-backed `CBVARIO`に置かれた`UPDATE.BIN`は起動時にも適用せず、既存ファイルを変更しない。
+- 利用者向け更新入力は通常のPSRAM-backed `CBVARIO`またはSW2+SW3復旧用`CBVUPDATE`の`UPDATE.BIN`とする。通常モードは設定・較正のFlash保存が成功した安全な取り外し後、復旧モードは受理済み書込み完了後に検証・適用する。更新入力はFlashへ複製せず、起動時に古い`UPDATE.BIN`を処理しない。
 - 更新は通常task開始前のMSCリカバリーモードでUSB VBUSがある場合に限り許可する。各8 KiBのOTA転送前にもVBUSを確認する。通常起動での3.4 V電池判定によるFlash入力の適用と延期は行わず、通常起動時の電池測定・安全停止判定は維持する。
 - 入力は固定header（magic、format version、鍵ID、project、chip ID、payload size、payload SHA-256、ECDSA P-256 signature）とESP-IDF raw application payloadからなる単一の `UPDATE.BIN`とする。headerのproject、chip、サイズ、digestおよび所有者公開鍵によるsignatureをOTA書込み前に検証する。署名が無い、壊れている、別鍵・別project・別payloadの入力は拒否し、入力を残して `UPDATE_RESULT.TXT`へ認証拒否を記録する。payload SHA-256不一致では `reason=firmware payload hash mismatch`、ECDSA署名不一致では `reason=firmware signature verification failed`、header不正、I/O失敗または暗号処理失敗などその他の認証失敗では `reason=firmware authentication failed` とする。payloadは `0x37f000` byte以下で、ESP image magic、ESP32-S3 chip ID、`esp_app_desc_t` magic、project nameのNUL終端、およびproject name `CloudBaseVario-Aohazuku`との完全一致を検証する。同じproject name内では同一versionとdowngradeを許可する。
 - `esp_ota_begin/write/end`で検証済みpayloadだけを8 KiBの内蔵RAM buffer経由でinactive OTA partitionへ書く。転送中にもSHA-256を再計算し、署名headerのpayload digestとの再照合および`esp_ota_end`のimage checksum確認後にpartition最終4 KiBへ同じ署名headerを記録する。PSRAM更新では各8 KiB処理前にもVBUSを確認し、喪失時は`esp_ota_abort()`してboot partitionを変更しない。認証記録のerase/writeが成功した場合だけboot partitionを変更する。更新中は電源保持を継続し、緑LEDを消灯、黄LEDを100 ms周期で点滅させ、通常taskを開始しない。
 - partition tableは `nvs 0x9000/0x6000`、`phy_init 0xf000/0x1000`、`factory 0x10000/4 MiB`、`config 0x410000/4 MiB`、`otadata 0x810000/0x2000`、`ota_0 0x820000/0x380000`、`ota_1 0xba0000/0x380000`とする。
 - PSRAM上の`UPDATE.BIN`を更新入力とし、失敗入力の`UPDATE.BAD`への改名は揮発性PSRAM上だけで許可する。設定Flash上の`UPDATE.BAD`は新規作成せず、既存ファイルは保持する。`UPDATE_RESULT.TXT`はASCIIの状態・理由・手動`version`・7桁Git `hash`・対象partition・`source=FLASH|PSRAM`を記録する。新規更新はmagic、format version、record size、対象partition、payload size、app ELF SHA-256、version、CRC32からなる固定長の小型`UPDATE.PND`を設定Flashへatomic保存する。過去のFlash更新による署名container形式の`UPDATE.PND`も初回boot確認・rollback判定だけ継続する。失敗時は結果を保存した後にpending markerを削除し、結果保存または削除に失敗したらmarkerを保持してMSCを公開せず再試行する。対象imageを検査できない状態では`version=-`、`hash=-`とする。旧形式の7桁hashだけを持つ同一project imageは拒否せず、`version=-`とhashへ分離する。version/hashはupgradeまたはdowngradeの拒否判定に使用しない。
-- config FAT直下の`INFO.TXT`は実行中のボード情報を示す読み取り専用ASCIIファイルとし、既存のboard／version／Git hashに加え、`Firmware authenticity`、`Authenticity key ID`および`Firmware image SHA-256`をCRLF改行で記録する。実行中app partitionの最終4 KiBにある認証記録とraw payloadを再検証し、validなら`OFFICIAL`、記録なし・不正なら`NON_OFFICIAL`、partition読出しエラーなら`UNKNOWN`を表示する。内容は有効なboard identity/descriptorと実行imageの`esp_app_desc_t.version`から生成する。通常起動時にFATをAPP側へmountした直後、`setting.json`読込みおよびMSC公開前に組込み内容と比較し、同一なら再書込みせずread-only属性だけを保証する。欠落または不一致では属性を解除して4 KiB単位で置換し、flush/sync後に属性を再設定する。生成または属性設定に失敗した場合はMSCを公開しない。
-- config FAT直下の`setting_editor.html`は、ファームウェアBINへ組み込んだ`DOC/setting_editor.html`と同一内容の読み取り専用設定エディターとする。通常起動時にFATをAPP側へmountした後、`setting.json`読込みおよびMSC公開前に組込み内容と比較し、同一なら再書込みせずread-only属性だけを保証する。欠落または不一致では4 KiB単位で復元し、flush/sync後に読み取り専用属性を設定する。生成または属性設定に失敗した場合はMSCを公開しない。
+- PSRAM FAT直下の`INFO.TXT`は実行中のボード情報を示す読み取り専用ASCIIファイルとし、board／version／Git hashに加え、`Firmware authenticity`、`Authenticity key ID`および`Firmware image SHA-256`をCRLF改行で記録する。実行中app partitionの最終4 KiBにある認証記録とraw payloadを再検証し、validなら`OFFICIAL`、記録なし・不正なら`NON_OFFICIAL`、partition読出しエラーなら`UNKNOWN`を表示する。通常起動ごとに新規生成し、生成または属性設定に失敗した場合はMSCを公開しない。
+- PSRAM FAT直下の`setting_editor.html`は、ファームウェアBINへ組み込んだ`DOC/setting_editor.html`と同一内容の読み取り専用設定エディターとする。通常起動ごとに新規生成し、生成または属性設定に失敗した場合はMSCを公開しない。
 - MSCリカバリーモードはUSB VBUSを必須とし、電源保持、安全GPIO、5秒Task Watchdog、既存config FATの非公開APP mount、TinyUSB CDC+MSC、署名検証およびinactive OTA書込みだけを開始する。VBUS確認後に`MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`で4 MiBを確保・全域ゼロ初期化し、512 byte sector、8192 sector、volume label `CBVUPDATE`、APP mount `/update`のPSRAM-backed FATを生成する。PSRAM FATのformatでは割り当てられたFatFs driveを明示し、空文字列または既定driveを対象にしてはならない。format後は同じdriveを即時mountして成功を検証する。MSC LUNにはPSRAM媒体だけを登録し、Flash-backed `CBVARIO`と設定ファイルは公開しない。初期配置は`INFO.TXT`と`README.TXT`だけとする。製造用board identityがなくてもeFuse MACから`REC-`で始まるUSB serialを生成し、NVS、設定読込み、通常生成ファイル更新、較正、音声、表示、SD、センサー、BLEおよび通常workerを開始しない。config FATを自動formatせず、mount失敗時はPSRAM上へ理由を表示するが更新を開始しない。PSRAM確保・format・MSC生成失敗時もFlash MSCへfallbackしない。
 - リカバリーではPSRAM MSCを公開し、一度`HOST_OWNED`になった後、SYNCHRONIZE CACHE、安全な取り外し、受理済みWRITEの完了を経て`APP_OWNED`へ戻った回数を確認してから`/update/UPDATE.BIN`を処理する。初期APP mountを取り外し完了として扱わず、待機中は100 ms以下の周期で起動Watchdogを給餌する。設定Flash上の既存`UPDATE.BIN`・`UPDATE.BAD`には触れず、statusと小型pending recordの保存に成功した場合だけboot partitionを変更する。ファイルなし、認証拒否または書込み失敗時はboot partitionを変更せずPSRAM MSCを再公開し、pending markerの後片付けに失敗した場合はMSCを止める。成功時だけ自動再起動してPENDING_VERIFYおよびrollback手順へ接続する。安全な取り外し後も再起動完了まではUSBを抜かない。PSRAM FATは揮発性であり、VBUS喪失または終了時は新規I/Oを止め、受理済みWRITEをdrainし、MSC/FatFs解除後に全域をゼロ化して解放する。ESP-IDFのboot時PSRAM初期化は維持し、非公開APIによる物理電源停止は行わない。
 - リカバリーモードのCDCはログ出力に加えて`DIAG STATUS`だけを受理し、PSRAM媒体、設定Flash mount結果、RAMディスク容量、確保前後の空き・最大連続block、allocation error、read/write件数・byte数・error数、更新sourceおよび転送中digest照合結果を返す。通常workerと通常コマンドconsoleは開始しない。
 - リカバリー更新の初回bootを含む`ESP_OTA_IMG_PENDING_VERIFY`中でも、手動のSW2+SW3を通常workerによる10秒確認より優先してMSCリカバリーへ入る。bootloader、partition table、現在のapplication自体、config FAT、USBまたはリカバリー経路が実行不能な場合は復旧できず、GPIO0を使うROM Download Modeが必要である。mask ROM自体は書換対象ではなく、更新対象はinactive OTA partitionである。
-- 更新firmwareの初回bootでは、実行中partitionの`ESP_OTA_IMG_PENDING_VERIFY`を安全GPIO初期化直後に確認し、SW1電源ON長押しを要求せず初期化を継続する。board identityに応じて有効なapplication worker（GPSなし5 task、GPSあり6 task）がすべて生成されたことを条件に、`ota_confirm`が10秒後に有効化する。確認中もTinyUSB CDC診断を開始するが、config FATはESP32側の`APP_OWNED`に維持しMSC媒体を公開しない。有効化後、`UPDATE_RESULT.TXT`を `CONFIRMED`へ更新し、`UPDATE.PND`の削除に成功し、かつ必要な加速度個体較正の保存も完了した後にだけMSC媒体を公開する。状態ファイルの更新、削除または個体較正保存に失敗した場合はCDCを継続してMSC媒体だけを公開しない。BMP581、IMU、音声、BLEなど個別peripheralの失敗はOTA有効化を妨げず、加速度較正待ちでもCDC診断・気圧単独・音・BLEは継続する。必須worker生成前のcrash、resetまたは10秒timeoutはbootloader rollback対象とする。
+- 更新firmwareの初回bootでは、実行中partitionの`ESP_OTA_IMG_PENDING_VERIFY`を安全GPIO初期化直後に確認し、SW1電源ON長押しを要求せず初期化を継続する。board identityに応じて有効なapplication worker（GPSなし5 task、GPSあり6 task）がすべて生成されたことを条件に、`ota_confirm`が10秒後に有効化する。確認中もTinyUSB CDC診断を開始するが、PSRAM FATはESP32側の`APP_OWNED`に維持しMSC媒体を公開しない。有効化後、非公開Flashの`UPDATE_RESULT.TXT`を`CONFIRMED`へ更新し、`UPDATE.PND`の削除とPSRAM表示用の結果更新に成功し、かつ必要な加速度個体較正の保存も完了した後にだけMSC媒体を公開する。状態ファイルの更新、削除または個体較正保存に失敗した場合はCDCを継続してMSC媒体だけを公開しない。BMP581、IMU、音声、BLEなど個別peripheralの失敗はOTA有効化を妨げず、加速度較正待ちでもCDC診断・気圧単独・音・BLEは継続する。必須worker生成前のcrash、resetまたは10秒timeoutはbootloader rollback対象とする。
 - MSC更新が使用できない場合は、GPIO0 + resetによるROM download modeを復旧手段として使用する。
 - MSC更新はapplicationだけを対象とし、bootloader、partition tableおよびfactoryは更新しない。これらの書込みと完全復旧にはROM download modeによる有線flashを使用する。
 
@@ -576,7 +577,7 @@ SW3単独の起動操作では設定FATをformatせず、`switch_pref/state`も�
 - applicationはperformance optimization（GCCでは `-O2`）でbuildし、センサー演算後にCPUが速やかにidleへ戻れるようにすること。センサーI2Cのclock sourceはXTALとし、I2C transaction中はアプリケーションの80 MHz CPU lockを保持しないこと。センサー用80 MHz lockはBMP581読出し後のバッファ済みIMU処理と高度・上昇率推定のburstだけで取得し、デバイス初期化、設定同期、較正保存、stale判定、I2C復旧および待機中は保持しないこと。assertionは有効のままとすること。
 - tickless idle、Bluetooth modem sleepおよびBluetooth low-power clockのmain XTALを有効にすること。通常動作中にTinyUSB CDCまたはMSCがUSB hostへ接続している間は自動Light-sleepを禁止すること。明示的な電源OFFではpending MSC writeがない状態でアプリケーション側TinyUSBを停止し、停止成功後はVBUSが残っていてもSAFE_STOPの自動Light-sleepを許可すること。
 - Wi-Fi/Bluetoothソフトウェア共存制御、NimBLEの未使用role・標準service・BLE 5.x追加機能・DTM testを無効にし、NimBLEはPeripheral/GATT Server、接続数1、Preferred ATT MTU 247とすること。交渉済みATT MTUは23～247を許容すること。
-- factory、4 MiB共有FAT、OTA dataおよび2個の3.5 MiB OTA slotを持つcustom partition tableを使用し、bootloader rollbackを有効にすること。
+- factory、4 MiB非公開設定FAT、OTA dataおよび2個の3.5 MiB OTA slotを持つcustom partition tableを使用し、bootloader rollbackを有効にすること。
 - `sdkconfig.defaults`とpartition tableをリポジトリへ含め、開発者個人の生成済み `sdkconfig` だけを前提にしないこと。
 
 ## 簡易ソフトウェア設計
@@ -778,9 +779,9 @@ typedef struct {
 4. `startup_prep`完了後、保存音量または既定小音量で起動サウンドを同期再生する。NVSが全消去を必要とする場合は起動サウンド後に消去して1回だけ再初期化する。起動時のスイッチ操作を理由に専用スイッチ設定を消去しない。緑LEDは100 %を維持する。
 5. ボード設定を検証し、診断カウンタと単一テーブルのパラメータ既定値を準備する。ADC分圧定数、ICM-42688P-HXYの固定アドレス、識別値、I2C速度、ODRおよびrangeが本書の確定値と一致しない場合は該当機能を無効として診断へ示す。
 6. 最大80 MHz、最小40 MHz、Light-sleep許可でPMを初期化し、通常動作用Light-sleep禁止lockを取得する。初期化またはlock生成に失敗した場合は80 MHz固定・Light-sleep無効へ戻し、主要機能を継続する。
-7. 共有FATをformatせずESP32側へmountして `setting.json`を検証・反映し、ない場合は既定値から生成する。`INFO.TXT`および`setting_editor.html`は組込み内容と一致する場合は再書込みせずread-only属性だけを保証し、欠落または内容不一致の場合だけ4 KiB単位で復元する。mount、比較、書込み、flush、sync、実行partitionの署名検証用hashおよびMSC生成の処理中に起動Task Watchdogを定期給餌する。mount失敗時は自動formatせず既定値で継続する。
+7. 非公開の設定Flash FATをformatせずESP32側へmountして`setting.json`を検証・反映し、ない場合は既定値から生成する。通常MSC用PSRAM FATを新規生成し、設定・較正ファイルを配置して`INFO.TXT`と`setting_editor.html`を生成する。mount、ファイル処理、実行partitionの署名検証用hashおよびMSC生成中に起動Task Watchdogを定期給餌する。Flash mount失敗時は自動formatせず既定値で継続する。
 8. 電池ADCを一度だけ初期化し、GPIO42 Lowの場合は100 ms間隔、最大5 sampleで起動時電池電圧を取得する。有効かつ有限な電圧が3.2 V以下なら、起動サウンドおよび以降の通常初期化へ進まず`SAFE_STOP`へ移る。起動時は既存`UPDATE.PND`の確認・rollback結果だけを整理し、設定Flashの`UPDATE.BIN`を検証・適用しない。OTA pending-verify起動にも3.2 Vの起動禁止を適用し、10秒の確認taskを開始する。
-9. GPIO42でVBUSがHighの場合だけTinyUSB CDCを開始して起動中の診断を可能にする。VBUSがLowの場合はTinyUSB taskとUSB PHYを開始せず、通常worker開始後のVBUS接続を監視する。共有FATが正常な場合も、OTA確認、必要な初回加速度較正および起動時ファイル処理が完了するまでは所有者をESP32側の`APP_OWNED`に維持し、MSCのLUNをhostへ公開しない。すべて成功した後だけMSC媒体を有効化し、USB attach中なら`HOST_OWNED`へ切り替える。安全な取り外し、detachまたはVBUS消失ではESP32側へ戻し、再接続時はCDCと許可済みMSCを再開する。USBまたはFAT失敗はfatalとせず、利用できない機能を診断へ示す。
+9. GPIO42でVBUSがHighの場合だけTinyUSB CDCを開始して起動中の診断を可能にする。VBUSがLowの場合はTinyUSB taskとUSB PHYを開始せず、通常worker開始後のVBUS接続を監視する。PSRAM FATが正常な場合も、OTA確認、必要な初回加速度較正および起動時ファイル処理が完了するまでは所有者をESP32側の`APP_OWNED`に維持し、MSCのLUNをhostへ公開しない。すべて成功した後だけMSC媒体を有効化し、USB attach中なら`HOST_OWNED`へ切り替える。安全な取り外しでは設定保存成功後にのみ完了を返す。detachまたはVBUS消失およびSW1電源OFFでは書込みを排出してESP32側へ戻し、読める設定ファイルをFlashへ保存してからUSBを停止する。再接続時はCDCと許可済みMSCを再開する。USBまたはFAT失敗はfatalとせず、利用できない機能を診断へ示す。
 10. キュー、mutex、Event Groupを生成する。必須同期オブジェクトを生成できない場合はブザーを停止したfatal stateへ入り、電源OFF操作だけを受理する。
 11. I2C busは`app_main`またはcore0で事前初期化しない。次項で開始するcore1固定の`sensor_task`が共有busを初回生成し、`ACTIVE`中に再生成が必要になった場合も同taskから行う。初回bus生成またはBMP581初期化に失敗した場合は`ACTIVE`へ遷移せず`FATAL`へ移る。
 12. `audio_task`、`system_task`、`sensor_task`、`console_task`、`ble_tx_task`の順に開始し、board identityがGPS搭載を示す場合は続けて`gps_task`を開始する。`system_task`はBMP581起動完了まで緑100 %を維持し、完了を最初に観測した周期をLED位相0 msとする。有効なapplication worker（GPSなし5 task、GPSあり6 task）をすべて生成した後はperipheral成否を待たずOTA初回boot確認条件を満たしたと記録する。BMP581の起動時初期化に失敗した場合は`ACTIVE`へ遷移せず`FATAL`へ移り、ICM-42688P-HXYだけが未検出の場合は気圧単独のまま`ACTIVE`へ移る。
@@ -819,7 +820,8 @@ typedef struct {
 | MSC host所有中の `PARAM SAVE` | 保存を予約せずファイルを変更せずに `ERR SAVE BUSY`を返す |
 | USB外部給電なし、かつ起動時の有効な電池電圧が3.2 V以下 | 起動サウンドおよび通常初期化を開始せず、電源保持を解除して`SAFE_STOP`へ移る |
 | USB外部給電なし、かつ動作中の有効な電池電圧が3.1 V以下 | 電源OFF要求をラッチする。MSC書込み中は完了まで延期し、その後は通常の安全終了シーケンスで停止する |
-| 通常の設定Flash上の`UPDATE.BIN` | 更新入力として処理せず、既存ファイルを変更しない |
+| 通常のPSRAM `CBVARIO`上の`UPDATE.BIN` | 設定ファイルの保存に成功した安全な取り外し後だけ署名を検証し、inactive OTA slotへ適用する。起動時や単なるUSB切断では処理しない |
+| 安全な取り外しをせずUSBを抜く／USB接続中にSW1電源OFF | 受理済みWRITEを排出してPSRAMをAPP所有に戻し、FATと対象ファイルが読める場合は`setting.json`と`mc_data.json`だけをFlashへ保存する。PC側の未送信データは保証せず、OTAは開始しない。電池動作中の保存失敗は診断して再試行する |
 | PSRAM上の`UPDATE.BIN`のproject name不一致 | OTA partitionへ書き込まずPSRAM上で入力を`UPDATE.BAD`へ移し、`firmware target mismatch`、期待project名、および安全にASCII化した実project名を `UPDATE_RESULT.TXT`へ記録する |
 | PSRAM上の`UPDATE.BIN`不正／OTA書込み失敗 | boot partitionを変更せず、失敗理由を`UPDATE_RESULT.TXT`へ記録する。認証拒否では入力を保持し、書込み失敗ではPSRAM上の`UPDATE.BAD`へ移す |
 | OTA初回bootで必須worker生成失敗／reset | CDC診断は利用可能としてもMSC媒体を公開せず、現firmwareを有効化せずbootloader rollbackを実行する。次回bootで結果を記録して`UPDATE.PND`を削除し、Flash上に新たな`UPDATE.BAD`を作らない |

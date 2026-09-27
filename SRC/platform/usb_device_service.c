@@ -7,7 +7,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "diskio_wl.h"
 #include "domain/board_info.h"
 #include "domain/firmware_metadata.h"
 #include "esp_app_desc.h"
@@ -26,6 +25,7 @@
 #include "mbedtls/platform_util.h"
 #include "platform/board.h"
 #include "platform/imu_calibration_storage.h"
+#include "platform/msc_file_sync.h"
 #include "platform/firmware_auth.h"
 #include "tinyusb.h"
 #include "tinyusb_cdc_acm.h"
@@ -37,6 +37,7 @@
 
 #define CONFIG_PARTITION_LABEL "config"
 #define CONFIG_MOUNT_PATH "/config"
+#define NORMAL_MOUNT_PATH "/msc"
 #define CONFIG_VOLUME_LABEL "CBVARIO"
 #define RECOVERY_MOUNT_PATH "/update"
 #define RECOVERY_VOLUME_LABEL "CBVUPDATE"
@@ -45,6 +46,9 @@
 #define RECOVERY_RESULT_TEMP_FILENAME "UPDATE.TMP"
 #define RECOVERY_DISK_BYTES UINT32_C(4194304)
 #define RECOVERY_SECTOR_BYTES UINT32_C(512)
+#define SETTING_MAX_BYTES (32U * 1024U)
+#define MC_DATA_MAX_BYTES 2048U
+#define UPDATE_RESULT_MAX_BYTES 2048U
 #define INFO_FILENAME "INFO.TXT"
 #define SETTING_EDITOR_FILENAME "setting_editor.html"
 #define GENERATED_FILE_PATH_CAPACITY 32U
@@ -74,6 +78,10 @@ static bool usb_stopping;
 static bool console_redirect_ready;
 static wl_handle_t wear_levelling_handle = WL_INVALID_HANDLE;
 static tinyusb_msc_storage_handle_t msc_storage;
+static uint8_t *normal_psram_buffer;
+static bool normal_config_mounted;
+static bool normal_storage_active;
+static bool normal_stop_save_pending;
 static uint8_t *recovery_psram_buffer;
 static bool recovery_config_mounted;
 static bool recovery_storage_active;
@@ -86,6 +94,8 @@ static int64_t last_write_completed_us;
 static bool storage_mode_force_exit;
 static char serial_number[USB_SERIAL_NUMBER_LENGTH];
 static uint8_t generated_file_io_buffer[GENERATED_FILE_IO_CHUNK_BYTES];
+static esp_err_t normal_eject_commit(tinyusb_msc_storage_handle_t handle,
+                                      void *arg);
 static const char *usb_strings[] = {
     (const char[]) {0x09, 0x04},
     "CloudBaseVario",
@@ -105,6 +115,8 @@ static usb_device_diagnostics_t usb_diagnostics = {
     },
     .last_storage_error = ESP_ERR_INVALID_STATE,
     .last_save_result = ESP_ERR_INVALID_STATE,
+    .last_eject_save_result = ESP_ERR_INVALID_STATE,
+    .last_stop_save_result = ESP_ERR_INVALID_STATE,
     .recovery_config_error = ESP_ERR_INVALID_STATE,
     .psram_allocation_error = ESP_ERR_INVALID_STATE,
 };
@@ -153,6 +165,15 @@ static void storage_mode_finish_if_idle(void) {
     if (end_cb != NULL) {
         end_cb(callback_arg);
     }
+}
+
+static void mark_normal_mirror_unavailable(esp_err_t error) {
+    portENTER_CRITICAL(&state_lock);
+    usb_diagnostics.normal_psram_ready = false;
+    usb_diagnostics.last_storage_error = error;
+    usb_diagnostics.msc_enabled = false;
+    msc_exposure_enabled = false;
+    portEXIT_CRITICAL(&state_lock);
 }
 
 static void storage_mode_request_forced_exit(void) {
@@ -289,6 +310,19 @@ static void set_storage_unavailable(esp_err_t error) {
     usb_diagnostics.config.validation = CONFIG_VALIDATION_IO_ERROR;
     usb_diagnostics.config.io_error = (int32_t) error;
     usb_diagnostics.config.key[0] = '\0';
+    usb_diagnostics.last_storage_error = error;
+    if (usb_diagnostics.mount_failure_count < UINT32_MAX) {
+        usb_diagnostics.mount_failure_count++;
+    }
+    portEXIT_CRITICAL(&state_lock);
+}
+
+static void set_normal_msc_unavailable(esp_err_t error) {
+    portENTER_CRITICAL(&state_lock);
+    usb_diagnostics.storage_ready = false;
+    usb_diagnostics.msc_media_ready = false;
+    usb_diagnostics.normal_psram_ready = false;
+    usb_diagnostics.storage_owner = USB_STORAGE_UNAVAILABLE;
     usb_diagnostics.last_storage_error = error;
     if (usb_diagnostics.mount_failure_count < UINT32_MAX) {
         usb_diagnostics.mount_failure_count++;
@@ -516,7 +550,7 @@ static esp_err_t generated_file_matches(
     return result;
 }
 
-static esp_err_t write_read_only_file(wl_handle_t wl_handle,
+static esp_err_t write_read_only_file(const char *base_path, BYTE pdrv,
                                       const char *filename,
                                       const uint8_t *contents,
                                       size_t content_length,
@@ -524,7 +558,6 @@ static esp_err_t write_read_only_file(wl_handle_t wl_handle,
                                       void *progress_arg) {
     char fat_path[GENERATED_FILE_PATH_CAPACITY] = {0};
     char vfs_path[GENERATED_FILE_PATH_CAPACITY] = {0};
-    BYTE pdrv;
     FRESULT attribute_result;
     FILE *file;
     int path_length;
@@ -536,8 +569,7 @@ static esp_err_t write_read_only_file(wl_handle_t wl_handle,
         content_length == 0U) {
         return ESP_ERR_INVALID_ARG;
     }
-    pdrv = ff_diskio_get_pdrv_wl(wl_handle);
-    if (pdrv > 9U) {
+    if (base_path == NULL || pdrv > 9U) {
         return ESP_ERR_INVALID_STATE;
     }
     path_length = snprintf(fat_path, sizeof(fat_path), "%u:/%s",
@@ -546,7 +578,7 @@ static esp_err_t write_read_only_file(wl_handle_t wl_handle,
         return ESP_ERR_INVALID_SIZE;
     }
     path_length = snprintf(vfs_path, sizeof(vfs_path), "%s/%s",
-                           CONFIG_MOUNT_PATH, filename);
+                           base_path, filename);
     if (path_length <= 0 || (size_t) path_length >= sizeof(vfs_path)) {
         return ESP_ERR_INVALID_SIZE;
     }
@@ -627,7 +659,7 @@ static esp_err_t write_read_only_file(wl_handle_t wl_handle,
     return ESP_OK;
 }
 
-static esp_err_t write_info_file(wl_handle_t wl_handle,
+static esp_err_t write_info_file(const char *base_path, BYTE pdrv,
                                  usb_storage_progress_cb_t progress_cb,
                                  void *progress_arg) {
     const board_identity_t *identity = board_active_identity();
@@ -657,14 +689,15 @@ static esp_err_t write_info_file(wl_handle_t wl_handle,
         return ESP_ERR_INVALID_STATE;
     }
 
-    return write_read_only_file(wl_handle, INFO_FILENAME,
+    return write_read_only_file(base_path, pdrv, INFO_FILENAME,
                                 (const uint8_t *) contents,
                                 strlen(contents), progress_cb,
                                 progress_arg);
 }
 
 static esp_err_t write_setting_editor_file(
-    wl_handle_t wl_handle, usb_storage_progress_cb_t progress_cb,
+    const char *base_path, BYTE pdrv,
+    usb_storage_progress_cb_t progress_cb,
     void *progress_arg) {
     size_t content_length;
 
@@ -673,7 +706,7 @@ static esp_err_t write_setting_editor_file(
     }
     content_length = (size_t) (setting_editor_html_end -
                                setting_editor_html_start);
-    return write_read_only_file(wl_handle, SETTING_EDITOR_FILENAME,
+    return write_read_only_file(base_path, pdrv, SETTING_EDITOR_FILENAME,
                                 setting_editor_html_start, content_length,
                                 progress_cb, progress_arg);
 }
@@ -840,7 +873,95 @@ static void msc_storage_event(tinyusb_msc_storage_handle_t handle,
     }
 }
 
-static esp_err_t initialize_storage_service(void) {
+static esp_err_t normal_commit_files(void) {
+    tinyusb_msc_psram_diagnostics_t psram = {0};
+    FATFS *fatfs = NULL;
+    DWORD free_clusters = 0U;
+    char drive_path[4];
+    bool changed;
+    esp_err_t ret;
+
+    if (!normal_storage_active || !normal_config_mounted ||
+        msc_storage == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ret = usb_device_storage_begin_app_io(1000U);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    tinyusb_msc_get_psram_diagnostics(&psram);
+    if (psram.drive_number > 9U ||
+        snprintf(drive_path, sizeof(drive_path), "%u:",
+                 (unsigned int) psram.drive_number) >=
+            (int) sizeof(drive_path) ||
+        f_getfree(drive_path, &free_clusters, &fatfs) != FR_OK ||
+        fatfs == NULL) {
+        ret = ESP_FAIL;
+        goto done;
+    }
+    ret = msc_file_sync(NORMAL_MOUNT_PATH, CONFIG_MOUNT_PATH,
+                        "setting.json", SETTING_MAX_BYTES, &changed);
+    if (ret == ESP_OK) {
+        ret = msc_file_sync(NORMAL_MOUNT_PATH, CONFIG_MOUNT_PATH,
+                            "mc_data.json", MC_DATA_MAX_BYTES, &changed);
+    }
+done:
+    usb_device_storage_end_app_io();
+    return ret;
+}
+
+static esp_err_t normal_eject_commit(tinyusb_msc_storage_handle_t handle,
+                                      void *arg) {
+    esp_err_t ret;
+
+    (void) arg;
+    if (handle != msc_storage || !usb_device_vbus_present()) {
+        ret = ESP_ERR_INVALID_STATE;
+    } else {
+        ret = normal_commit_files();
+    }
+    portENTER_CRITICAL(&state_lock);
+    usb_diagnostics.last_eject_save_result = ret;
+    if (ret == ESP_OK && usb_diagnostics.durable_eject_count < UINT32_MAX) {
+        usb_diagnostics.durable_eject_count++;
+    }
+    if (ret == ESP_OK) {
+        normal_stop_save_pending = false;
+        usb_diagnostics.stop_save_pending = false;
+    }
+    portEXIT_CRITICAL(&state_lock);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "PSRAM settings commit rejected eject: %s",
+                 esp_err_to_name(ret));
+    }
+    return ret;
+}
+
+static esp_err_t normal_stop_commit(void) {
+    esp_err_t ret;
+
+    if (!normal_storage_active || !normal_config_mounted ||
+        msc_storage == NULL) {
+        return ESP_OK;
+    }
+    ret = normal_commit_files();
+    portENTER_CRITICAL(&state_lock);
+    usb_diagnostics.last_stop_save_result = ret;
+    normal_stop_save_pending =
+        ret != ESP_OK && ret != ESP_ERR_INVALID_SIZE;
+    usb_diagnostics.stop_save_pending = normal_stop_save_pending;
+    if (ret == ESP_OK && usb_diagnostics.stop_save_count < UINT32_MAX) {
+        usb_diagnostics.stop_save_count++;
+    }
+    portEXIT_CRITICAL(&state_lock);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "PSRAM settings save on USB stop failed: %s",
+                 esp_err_to_name(ret));
+    }
+    return ret;
+}
+
+static esp_err_t initialize_storage_service(bool normal_mode) {
     esp_err_t ret;
 
     if (storage_io_mutex != NULL || msc_policy_mutex != NULL) {
@@ -872,13 +993,18 @@ static esp_err_t initialize_storage_service(void) {
         }
     }
 
-    const tinyusb_msc_driver_config_t driver_config = {
+    tinyusb_msc_driver_config_t driver_config = {
         .user_flags = {.val = 0},
         .callback = msc_storage_event,
         .callback_arg = NULL,
         .write_callback = msc_write_event,
         .write_callback_arg = NULL,
+        .eject_callback = NULL,
+        .eject_callback_arg = NULL,
     };
+    if (normal_mode) {
+        driver_config.eject_callback = normal_eject_commit;
+    }
     ret = tinyusb_msc_install_driver(&driver_config);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "MSC driver initialization failed: %s",
@@ -894,83 +1020,121 @@ static esp_err_t initialize_storage_service(void) {
 
 static esp_err_t create_msc_storage(
     usb_storage_progress_cb_t progress_cb, void *progress_arg) {
-    const esp_partition_t *partition = NULL;
-    bool media_ready;
-    esp_err_t storage_error;
-    esp_err_t ret;
-
-    partition = esp_partition_find_first(
-        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT,
-        CONFIG_PARTITION_LABEL);
-    if (partition == NULL) {
-        set_storage_unavailable(ESP_ERR_NOT_FOUND);
-        return ESP_ERR_NOT_FOUND;
-    }
-    report_storage_progress(progress_cb, progress_arg);
-    ret = wl_mount(partition, &wear_levelling_handle);
-    report_storage_progress(progress_cb, progress_arg);
-    if (ret != ESP_OK) {
-        set_storage_unavailable(ret);
-        return ret;
-    }
-
     tinyusb_msc_storage_config_t storage_config = {
-        .medium = {.wl_handle = wear_levelling_handle},
         .fat_fs = {
-            .base_path = CONFIG_MOUNT_PATH,
+            .base_path = NORMAL_MOUNT_PATH,
             .config = {
-                .format_if_mount_failed = false,
+                .format_if_mount_failed = true,
                 .max_files = 6,
                 .allocation_unit_size = 4096,
                 .use_one_fat = false,
             },
-            .do_not_format = true,
+            .do_not_format = false,
             .format_flags = FM_ANY,
         },
-        /*
-         * Create the LUN without mounting it first.  esp_tinyusb 2.2.1 does
-         * not unmap a LUN if its initial APP mount fails, so mounting in a
-         * second step keeps every storage-creation failure at zero LUNs.
-         */
-        .mount_point = TINYUSB_MSC_STORAGE_MOUNT_USB,
+        .mount_point = TINYUSB_MSC_STORAGE_MOUNT_APP,
     };
+    tinyusb_msc_psram_config_t psram_config = {
+        .buffer = NULL,
+        .size_bytes = RECOVERY_DISK_BYTES,
+        .sector_size = RECOVERY_SECTOR_BYTES,
+    };
+    tinyusb_msc_psram_diagnostics_t psram = {0};
+    char label[20];
+    bool changed;
+    esp_err_t ret;
 
-    report_storage_progress(progress_cb, progress_arg);
-    ret = tinyusb_msc_new_storage_spiflash(&storage_config, &msc_storage);
-    report_storage_progress(progress_cb, progress_arg);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "MSC storage initialization failed: %s",
-                 esp_err_to_name(ret));
-        if (wear_levelling_handle != WL_INVALID_HANDLE) {
-            (void) wl_unmount(wear_levelling_handle);
-            wear_levelling_handle = WL_INVALID_HANDLE;
-        }
-        set_storage_unavailable(ret);
-        return ret;
-    }
-    report_storage_progress(progress_cb, progress_arg);
-    ret = tinyusb_msc_set_storage_mount_point(
-        msc_storage, TINYUSB_MSC_STORAGE_MOUNT_APP);
-    report_storage_progress(progress_cb, progress_arg);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "MSC application mount request failed: %s",
-                 esp_err_to_name(ret));
-        set_storage_unavailable(ret);
-        return ret;
+    if (!esp_psram_is_initialized() ||
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM |
+                                         MALLOC_CAP_8BIT) <
+            RECOVERY_DISK_BYTES) {
+        ret = ESP_ERR_NO_MEM;
+        goto fail;
     }
     portENTER_CRITICAL(&state_lock);
-    media_ready = usb_diagnostics.msc_media_ready;
-    storage_error = usb_diagnostics.last_storage_error;
+    usb_diagnostics.psram_free_before_bytes = (uint32_t)
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    usb_diagnostics.psram_largest_before_bytes = (uint32_t)
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM |
+                                         MALLOC_CAP_8BIT);
     portEXIT_CRITICAL(&state_lock);
-    if (!media_ready) {
-        ESP_LOGW(TAG, "MSC application mount failed: %s",
-                 esp_err_to_name(storage_error));
-        if (storage_error == ESP_OK) {
-            return ESP_FAIL;
-        }
-        return storage_error;
+    /* CODING_RULES_DYNAMIC_MEMORY: normal MSC owns one bounded 4 MiB PSRAM
+     * FAT image for this boot. It remains allocated until restart. */
+    normal_psram_buffer = heap_caps_calloc(
+        1U, RECOVERY_DISK_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (normal_psram_buffer == NULL) {
+        ret = ESP_ERR_NO_MEM;
+        goto fail;
     }
+    psram_config.buffer = normal_psram_buffer;
+    portENTER_CRITICAL(&state_lock);
+    usb_diagnostics.psram_free_after_bytes = (uint32_t)
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    usb_diagnostics.psram_largest_after_bytes = (uint32_t)
+        heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM |
+                                         MALLOC_CAP_8BIT);
+    usb_diagnostics.psram_allocation_error = ESP_OK;
+    portEXIT_CRITICAL(&state_lock);
+
+    ret = tinyusb_msc_new_storage_psram(&storage_config, &psram_config,
+                                        &msc_storage);
+    report_storage_progress(progress_cb, progress_arg);
+    if (ret != ESP_OK) {
+        goto fail;
+    }
+    tinyusb_msc_get_psram_diagnostics(&psram);
+    if (psram.drive_number > 9U ||
+        snprintf(label, sizeof(label), "%u:%s",
+                 (unsigned int) psram.drive_number,
+                 CONFIG_VOLUME_LABEL) >= (int) sizeof(label) ||
+        f_setlabel(label) != FR_OK) {
+        ret = ESP_FAIL;
+        goto fail;
+    }
+    ret = msc_file_sync(CONFIG_MOUNT_PATH, NORMAL_MOUNT_PATH,
+                        "setting.json", SETTING_MAX_BYTES, &changed);
+    if (ret == ESP_OK) {
+        ret = msc_file_sync(CONFIG_MOUNT_PATH, NORMAL_MOUNT_PATH,
+                            "mc_data.json", MC_DATA_MAX_BYTES, &changed);
+    }
+    if (ret == ESP_OK) {
+        ret = msc_file_sync(CONFIG_MOUNT_PATH, NORMAL_MOUNT_PATH,
+                            RECOVERY_RESULT_FILENAME,
+                            UPDATE_RESULT_MAX_BYTES, &changed);
+    }
+    if (ret == ESP_OK) {
+        ret = write_info_file(NORMAL_MOUNT_PATH, psram.drive_number,
+                              progress_cb, progress_arg);
+    }
+    if (ret == ESP_OK) {
+        ret = write_setting_editor_file(NORMAL_MOUNT_PATH,
+                                        psram.drive_number, progress_cb,
+                                        progress_arg);
+    }
+    if (ret != ESP_OK) {
+        goto fail;
+    }
+    normal_storage_active = true;
+    portENTER_CRITICAL(&state_lock);
+    usb_diagnostics.normal_psram_ready = true;
+    portEXIT_CRITICAL(&state_lock);
     return ESP_OK;
+
+fail:
+    if (msc_storage != NULL) {
+        (void) tinyusb_msc_delete_storage(msc_storage);
+        msc_storage = NULL;
+    }
+    if (normal_psram_buffer != NULL) {
+        mbedtls_platform_zeroize(normal_psram_buffer, RECOVERY_DISK_BYTES);
+        heap_caps_free(normal_psram_buffer);
+        normal_psram_buffer = NULL;
+    }
+    portENTER_CRITICAL(&state_lock);
+    usb_diagnostics.psram_allocation_error = ret;
+    portEXIT_CRITICAL(&state_lock);
+    set_normal_msc_unavailable(ret);
+    return ret;
 }
 
 esp_err_t usb_device_storage_init(app_config_profiles_t *profiles,
@@ -982,7 +1146,6 @@ esp_err_t usb_device_storage_init(app_config_profiles_t *profiles,
         .allocation_unit_size = 4096,
         .use_one_fat = false,
     };
-    wl_handle_t preflight_handle = WL_INVALID_HANDLE;
     esp_err_t ret;
 
     if (profiles == NULL) {
@@ -990,7 +1153,7 @@ esp_err_t usb_device_storage_init(app_config_profiles_t *profiles,
     }
     app_config_profiles_set_defaults(profiles);
     report_storage_progress(progress_cb, progress_arg);
-    ret = initialize_storage_service();
+    ret = initialize_storage_service(true);
     if (ret != ESP_OK) {
         return ret;
     }
@@ -998,7 +1161,7 @@ esp_err_t usb_device_storage_init(app_config_profiles_t *profiles,
     report_storage_progress(progress_cb, progress_arg);
     ret = esp_vfs_fat_spiflash_mount_rw_wl(
         CONFIG_MOUNT_PATH, CONFIG_PARTITION_LABEL, &mount_config,
-        &preflight_handle);
+        &wear_levelling_handle);
     report_storage_progress(progress_cb, progress_arg);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "config FAT unavailable; automatic format prohibited: %s",
@@ -1010,24 +1173,10 @@ esp_err_t usb_device_storage_init(app_config_profiles_t *profiles,
         return ret;
     }
 
-    ret = write_info_file(preflight_handle, progress_cb, progress_arg);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "INFO.TXT generation failed: %s", esp_err_to_name(ret));
-        (void) esp_vfs_fat_spiflash_unmount_rw_wl(CONFIG_MOUNT_PATH,
-                                                   preflight_handle);
-        set_storage_unavailable(ret);
-        return ret;
-    }
-    ret = write_setting_editor_file(preflight_handle, progress_cb,
-                                    progress_arg);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "setting_editor.html generation failed: %s",
-                 esp_err_to_name(ret));
-        (void) esp_vfs_fat_spiflash_unmount_rw_wl(CONFIG_MOUNT_PATH,
-                                                   preflight_handle);
-        set_storage_unavailable(ret);
-        return ret;
-    }
+    normal_config_mounted = true;
+    portENTER_CRITICAL(&state_lock);
+    usb_diagnostics.private_config_ready = true;
+    portEXIT_CRITICAL(&state_lock);
 
     report_storage_progress(progress_cb, progress_arg);
     usb_diagnostics.load_result =
@@ -1041,22 +1190,11 @@ esp_err_t usb_device_storage_init(app_config_profiles_t *profiles,
         if (ret != ESP_OK) {
             ESP_LOGW(TAG, "default setting.json generation failed: %s",
                      esp_err_to_name(ret));
+            set_storage_unavailable(ret);
+            return ret;
         }
     } else {
         log_config_load_result();
-    }
-    if (f_setlabel(CONFIG_VOLUME_LABEL) != FR_OK) {
-        ESP_LOGW(TAG, "FAT volume label could not be set");
-    }
-    report_storage_progress(progress_cb, progress_arg);
-
-    report_storage_progress(progress_cb, progress_arg);
-    ret = esp_vfs_fat_spiflash_unmount_rw_wl(CONFIG_MOUNT_PATH,
-                                              preflight_handle);
-    report_storage_progress(progress_cb, progress_arg);
-    if (ret != ESP_OK) {
-        set_storage_unavailable(ret);
-        return ret;
     }
     return create_msc_storage(progress_cb, progress_arg);
 }
@@ -1096,7 +1234,7 @@ esp_err_t usb_device_recovery_storage_init(
         return ESP_ERR_INVALID_STATE;
     }
     report_storage_progress(progress_cb, progress_arg);
-    ret = initialize_storage_service();
+    ret = initialize_storage_service(false);
     if (ret != ESP_OK) {
         return ret;
     }
@@ -1371,6 +1509,7 @@ esp_err_t usb_device_update_vbus(void) {
     bool driver_ready;
     bool exposure_enabled;
     bool exposure_requested;
+    bool retry_stop_save;
     bool stopping;
     esp_err_t ret;
 
@@ -1378,11 +1517,12 @@ esp_err_t usb_device_update_vbus(void) {
     driver_ready = usb_diagnostics.driver_ready;
     exposure_enabled = msc_exposure_enabled;
     exposure_requested = msc_exposure_requested;
+    retry_stop_save = normal_stop_save_pending;
     stopping = usb_stopping;
     portEXIT_CRITICAL(&state_lock);
 
     if (!usb_device_vbus_present()) {
-        if (!driver_ready) {
+        if (!driver_ready && !retry_stop_save) {
             return ESP_OK;
         }
         return usb_device_stop();
@@ -1410,6 +1550,7 @@ esp_err_t usb_device_stop(void) {
     bool exposure_was_enabled;
     uint32_t internal_pending_writes = 0U;
     esp_err_t ret;
+    esp_err_t save_result = ESP_OK;
 
     if (msc_policy_mutex == NULL) {
         portENTER_CRITICAL(&state_lock);
@@ -1429,8 +1570,11 @@ esp_err_t usb_device_stop(void) {
     if (!driver_ready) {
         usb_stopping = false;
         portEXIT_CRITICAL(&state_lock);
+        if (normal_stop_save_pending) {
+            save_result = normal_stop_commit();
+        }
         (void) xSemaphoreGive(msc_policy_mutex);
-        return ESP_OK;
+        return save_result;
     }
     if (usb_diagnostics.storage_mode_active ||
         usb_diagnostics.pending_write_count != 0U ||
@@ -1475,6 +1619,9 @@ esp_err_t usb_device_stop(void) {
             return ret;
         }
     }
+    if (normal_storage_active) {
+        save_result = normal_stop_commit();
+    }
     (void) xSemaphoreGive(msc_policy_mutex);
 
     portENTER_CRITICAL(&state_lock);
@@ -1514,7 +1661,7 @@ esp_err_t usb_device_stop(void) {
     usb_stopping = false;
     portEXIT_CRITICAL(&state_lock);
     ESP_LOGI(TAG, "application TinyUSB task and PHY stopped");
-    return ESP_OK;
+    return save_result;
 }
 
 esp_err_t usb_device_enable_msc(void) {
@@ -1537,6 +1684,7 @@ esp_err_t usb_device_enable_msc(void) {
     owner = usb_diagnostics.storage_owner;
     if (driver_ready && msc_driver_ready &&
         msc_storage != NULL &&
+        (!normal_storage_active || usb_diagnostics.normal_psram_ready) &&
         (owner == USB_STORAGE_APP_OWNED ||
          owner == USB_STORAGE_HOST_OWNED)) {
         msc_exposure_enabled = true;
@@ -1545,6 +1693,7 @@ esp_err_t usb_device_enable_msc(void) {
     portEXIT_CRITICAL(&state_lock);
     if (!driver_ready || !msc_driver_ready ||
         msc_storage == NULL ||
+        (normal_storage_active && !usb_diagnostics.normal_psram_ready) ||
         (owner != USB_STORAGE_APP_OWNED &&
          owner != USB_STORAGE_HOST_OWNED)) {
         (void) xSemaphoreGive(msc_policy_mutex);
@@ -1654,14 +1803,18 @@ bool usb_device_storage_mode_active(void) {
 
 esp_err_t usb_device_storage_begin_app_io(uint32_t timeout_ms) {
     usb_storage_owner_t owner;
+    bool private_flash_only;
 
     if (storage_io_mutex == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     portENTER_CRITICAL(&state_lock);
     owner = usb_diagnostics.storage_owner;
+    private_flash_only = usb_diagnostics.private_config_ready &&
+                         !normal_storage_active &&
+                         owner == USB_STORAGE_UNAVAILABLE;
     portEXIT_CRITICAL(&state_lock);
-    if (!usb_storage_policy_app_io_allowed(owner)) {
+    if (!usb_storage_policy_app_io_allowed(owner) && !private_flash_only) {
         return ESP_ERR_INVALID_STATE;
     }
     if (xSemaphoreTake(storage_io_mutex, pdMS_TO_TICKS(timeout_ms)) !=
@@ -1671,8 +1824,11 @@ esp_err_t usb_device_storage_begin_app_io(uint32_t timeout_ms) {
 
     portENTER_CRITICAL(&state_lock);
     owner = usb_diagnostics.storage_owner;
+    private_flash_only = usb_diagnostics.private_config_ready &&
+                         !normal_storage_active &&
+                         owner == USB_STORAGE_UNAVAILABLE;
     portEXIT_CRITICAL(&state_lock);
-    if (!usb_storage_policy_app_io_allowed(owner)) {
+    if (!usb_storage_policy_app_io_allowed(owner) && !private_flash_only) {
         (void) xSemaphoreGive(storage_io_mutex);
         return ESP_ERR_INVALID_STATE;
     }
@@ -1687,6 +1843,7 @@ void usb_device_storage_end_app_io(void) {
 
 esp_err_t usb_device_save_config(const app_config_profiles_t *profiles) {
     esp_err_t ret;
+    bool changed;
 
     if (profiles == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -1694,6 +1851,14 @@ esp_err_t usb_device_save_config(const app_config_profiles_t *profiles) {
     ret = usb_device_storage_begin_app_io(STORAGE_MUTEX_TIMEOUT_MS);
     if (ret == ESP_OK) {
         ret = config_storage_save(CONFIG_MOUNT_PATH, profiles);
+        if (ret == ESP_OK && normal_storage_active) {
+            ret = msc_file_sync(CONFIG_MOUNT_PATH, NORMAL_MOUNT_PATH,
+                                "setting.json", SETTING_MAX_BYTES,
+                                &changed);
+            if (ret != ESP_OK) {
+                mark_normal_mirror_unavailable(ret);
+            }
+        }
         usb_device_storage_end_app_io();
     }
     portENTER_CRITICAL(&state_lock);
@@ -1731,9 +1896,18 @@ esp_err_t usb_device_save_imu_calibration(
     const imu_accel_calibration_t *calibration) {
     esp_err_t ret = usb_device_storage_begin_app_io(
         STORAGE_MUTEX_TIMEOUT_MS);
+    bool changed;
 
     if (ret == ESP_OK) {
         ret = imu_calibration_storage_save(CONFIG_MOUNT_PATH, calibration);
+        if (ret == ESP_OK && normal_storage_active) {
+            ret = msc_file_sync(CONFIG_MOUNT_PATH, NORMAL_MOUNT_PATH,
+                                "mc_data.json", MC_DATA_MAX_BYTES,
+                                &changed);
+            if (ret != ESP_OK) {
+                mark_normal_mirror_unavailable(ret);
+            }
+        }
         usb_device_storage_end_app_io();
     }
     return ret;
@@ -1800,7 +1974,22 @@ bool usb_device_vbus_present(void) {
 }
 
 const char *usb_device_storage_mount_path(void) {
-    return CONFIG_MOUNT_PATH;
+    return NORMAL_MOUNT_PATH;
+}
+
+esp_err_t usb_device_refresh_update_result(void) {
+    bool changed;
+    esp_err_t ret = usb_device_storage_begin_app_io(
+        STORAGE_MUTEX_TIMEOUT_MS);
+
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = msc_file_sync(CONFIG_MOUNT_PATH, NORMAL_MOUNT_PATH,
+                        RECOVERY_RESULT_FILENAME, UPDATE_RESULT_MAX_BYTES,
+                        &changed);
+    usb_device_storage_end_app_io();
+    return ret;
 }
 
 const char *usb_device_recovery_mount_path(void) {

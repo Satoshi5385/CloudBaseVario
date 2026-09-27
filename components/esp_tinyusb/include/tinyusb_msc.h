@@ -118,6 +118,11 @@ typedef void(*tusb_msc_write_callback_t)(
     tinyusb_msc_storage_handle_t handle,
     const tinyusb_msc_write_event_t *event, void *arg);
 
+/* Runs after a safe eject has drained writes and mounted the medium for APP.
+ * An error rejects the eject and restores USB ownership. */
+typedef esp_err_t (*tusb_msc_eject_callback_t)(
+    tinyusb_msc_storage_handle_t handle, void *arg);
+
 /**
  * @brief TinyUSB MSC storage configuration.
  */
@@ -147,6 +152,8 @@ typedef struct {
     void *callback_arg;                     /*!< User argument passed to `callback`. */
     tusb_msc_write_callback_t write_callback; /*!< Optional deferred write lifecycle callback. */
     void *write_callback_arg;               /*!< User argument passed to `write_callback`. */
+    tusb_msc_eject_callback_t eject_callback; /*!< Optional durable eject barrier. */
+    void *eject_callback_arg;
 } tinyusb_msc_driver_config_t;
 
 // ----------------------------- Driver API ---------------------------------

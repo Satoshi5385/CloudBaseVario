@@ -42,17 +42,18 @@ trigger、repository permission、`actions/checkout`およびrunner障害まで�
 
 USB外部給電を接続し、SW2とSW3を同時に押したまま電源ONして2秒間保持すると、
 PSRAM-backed MSCリカバリーモードへ入ります。このモードでは揮発性の4 MiB
-`CBVUPDATE`だけを公開し、設定Flashの`CBVARIO`や設定ファイルは公開・format
+`CBVUPDATE`だけを公開し、非公開の設定Flashや設定ファイルは公開・format
 しません。署名済み`UPDATE.BIN`をコピーして安全な取り外しを実行した後も、
 自動更新と再起動が完了するまではUSBを抜かないでください。
-利用者向け更新入力はこのPSRAMドライブだけで受け付けます。通常の設定用
-`CBVARIO`にある`UPDATE.BIN`は起動時にも適用せず、既存ファイルは保持します。
+通常モードの`CBVARIO`もPSRAM上の4 MiB FATで、署名済み`UPDATE.BIN`を
+安全な取り外し後に検証・適用します。起動時には更新ファイルを処理しません。
+設定FlashはUSBへ公開せず、`setting.json`と`mc_data.json`だけを取り外し成功前に同期します。
 失敗結果は`UPDATE_RESULT.TXT`へ記録し、設定Flashに新たな`UPDATE.BAD`は
 作成しません。過去に作成済みの`UPDATE.BAD`は保持します。
 
 製造・開発環境で有線書込みを行う場合は`idf.py flash`を使用します。通常起動、起動時のスイッチ操作またはFAT mount失敗時に設定FATの自動formatは行いません。FATをmountできない場合もバリオ、BLE、音声およびTinyUSB CDCは起動を継続し、MSCは「メディアなし」として安全に応答します。この状態は `DIAG STATUS` の `msc_driver=1 msc_media=0` と `storage_error` で確認できます。設定FATを再作成する場合は、開発環境から明示的に`idf.py -p <PORT> config-flash`を実行してください。SW3単独にも設定FATの初期化機能はありません。
 
-FATが正常な場合、TinyUSB CDCのCOMポートは起動処理の早い段階から利用できます。初回IMU校正、OTA確認および起動時ファイル処理が完了するまでは、config FATをESP32側の`APP_OWNED`に維持し、MSC媒体はhostへ公開しません。全ゲート完了後、同じUSB接続のMSCドライブを有効化して`HOST_OWNED`へ切り替えます。MSCをhostが所有している間、`PARAM SAVE`は `ERR SAVE BUSY`を返します。安全な取り外しまたはUSB切断後にESP32側へremountします。
+FATが正常な場合、TinyUSB CDCのCOMポートは起動処理の早い段階から利用できます。初回IMU校正、OTA確認および起動時ファイル処理が完了するまでは、PSRAM FATをESP32側の`APP_OWNED`に維持し、MSC媒体はhostへ公開しません。全ゲート完了後、同じUSB接続のMSCドライブを有効化して`HOST_OWNED`へ切り替えます。MSCをhostが所有している間、`PARAM SAVE`は `ERR SAVE BUSY`を返します。安全な取り外しのほか、USB抜去後に電池で動作を続ける場合とUSB接続中のSW1電源OFFでも、受理済み書込みを排出してPSRAM FATを本体側へ戻し、読み取れる`setting.json`と`mc_data.json`を非公開Flashへ保存します。保存失敗は診断に残し、電池動作中の一時的な失敗は再試行します。PC側の未送信データまでは救済できず、USB抜去や電源OFFだけでは設定保存を保証できません。OTAは安全な取り外し後だけ開始します。
 
 MSCドライブ直下の`INFO.TXT`には、ボード情報、実行中ファームウェアの版番号および正規性を表示します。`Firmware authenticity: OFFICIAL`は正規の署名済みファームウェアです。このファイルは読み取り専用です。削除、編集または属性変更は次回起動時に正しい内容と読み取り専用属性へ戻されます。
 

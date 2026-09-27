@@ -105,6 +105,8 @@ typedef struct {
         void *event_arg;                /*!< Argument to pass to the event callback. */
         tusb_msc_write_callback_t write_cb; /*!< Callback for deferred write lifecycle. */
         void *write_arg;                /*!< Argument to pass to the write callback. */
+        tusb_msc_eject_callback_t eject_cb;
+        void *eject_arg;
     } dynamic;
 
     struct {
@@ -1093,6 +1095,8 @@ static esp_err_t msc_driver_install(const tinyusb_msc_driver_config_t *config, b
     }
     msc_driver->dynamic.write_cb = config->write_callback;
     msc_driver->dynamic.write_arg = config->write_callback_arg;
+    msc_driver->dynamic.eject_cb = config->eject_callback;
+    msc_driver->dynamic.eject_arg = config->eject_callback_arg;
 
     msc_driver->dynamic.lun_count = 0; // LUN will be added with storage initialization
     msc_driver->constant.flags.val = (uint16_t) config->user_flags.val; // Config flags for the MSC driver
@@ -1629,6 +1633,7 @@ esp_err_t tinyusb_msc_format_storage(tinyusb_msc_storage_handle_t handle)
 /** SCSI ASC/ASCQ codes. **/
 /** User can add and use more codes as per the need of the application **/
 #define SCSI_CODE_ASC_MEDIUM_NOT_PRESENT                0x3A /** SCSI ASC code for 'MEDIUM NOT PRESENT' **/
+#define SCSI_CODE_ASC_WRITE_FAULT                       0x03
 #define SCSI_CODE_ASC_INVALID_COMMAND_OPERATION_CODE    0x20 /** SCSI ASC code for 'INVALID COMMAND OPERATION CODE' **/
 #define SCSI_CODE_ASCQ                                  0x00
 
@@ -1716,12 +1721,40 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, boo
         MSC_ENTER_CRITICAL();
         bool found = _msc_storage_get_by_lun(lun, &storage);
         MSC_EXIT_CRITICAL();
-        if (!found || storage == NULL ||
-            msc_storage_request_mount(
+        if (!found || storage == NULL) {
+            tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY,
+                              SCSI_CODE_ASC_MEDIUM_NOT_PRESENT,
+                              SCSI_CODE_ASCQ);
+            return false;
+        }
+        /* The durable callback is used by normal PSRAM MSC. A pending WRITE
+         * must fail this eject without scheduling a later APP transition. */
+        if (p_msc_driver->dynamic.eject_cb != NULL &&
+            msc_storage_sync_lun(lun) != ESP_OK) {
+            tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY,
+                              SCSI_CODE_ASC_MEDIUM_NOT_PRESENT,
+                              SCSI_CODE_ASCQ);
+            return false;
+        }
+        if (msc_storage_request_mount(
                 storage, TINYUSB_MSC_STORAGE_MOUNT_APP) != ESP_OK) {
             tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY,
                               SCSI_CODE_ASC_MEDIUM_NOT_PRESENT,
                               SCSI_CODE_ASCQ);
+            return false;
+        }
+        if (p_msc_driver->dynamic.eject_cb != NULL &&
+            p_msc_driver->dynamic.eject_cb(
+                (tinyusb_msc_storage_handle_t) storage,
+                p_msc_driver->dynamic.eject_arg) != ESP_OK) {
+            esp_err_t restore = msc_storage_request_mount(
+                storage, TINYUSB_MSC_STORAGE_MOUNT_USB);
+            if (restore != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to restore USB ownership after eject error: %s",
+                         esp_err_to_name(restore));
+            }
+            tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR,
+                              SCSI_CODE_ASC_WRITE_FAULT, SCSI_CODE_ASCQ);
             return false;
         }
     }

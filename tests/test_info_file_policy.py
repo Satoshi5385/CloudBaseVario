@@ -11,15 +11,14 @@ SDKCONFIG_DEFAULTS = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
 
 
 class InfoFilePolicyTests(unittest.TestCase):
-    def test_info_file_is_generated_before_configuration_and_msc_exposure(self) -> None:
-        generation = USB_SOURCE.index("ret = write_info_file(preflight_handle,")
-        config_load = USB_SOURCE.index("config_storage_load(", generation)
-        msc_storage = USB_SOURCE.index(
-            "return create_msc_storage(progress_cb, progress_arg);", generation
+    def test_info_file_is_generated_on_psram_before_msc_exposure(self) -> None:
+        creation = USB_SOURCE.split("static esp_err_t create_msc_storage(", 1)[1].split(
+            "esp_err_t usb_device_storage_init(", 1
+        )[0]
+        self.assertLess(
+            creation.index("ret = write_info_file(NORMAL_MOUNT_PATH,"),
+            creation.index("usb_diagnostics.normal_psram_ready = true;"),
         )
-
-        self.assertLess(generation, config_load)
-        self.assertLess(config_load, msc_storage)
 
     def test_info_file_is_synced_and_marked_read_only(self) -> None:
         start = USB_SOURCE.index("static esp_err_t write_read_only_file")
@@ -91,11 +90,12 @@ class InfoFilePolicyTests(unittest.TestCase):
                 self.assertIn(failure, writer)
 
     def test_info_file_failure_keeps_msc_unavailable(self) -> None:
-        start = USB_SOURCE.index("ret = write_info_file(preflight_handle,")
-        end = USB_SOURCE.index("usb_diagnostics.load_result", start)
-        failure = USB_SOURCE[start:end]
-
-        self.assertIn("set_storage_unavailable(ret);", failure)
+        failure = USB_SOURCE.split("static esp_err_t create_msc_storage(", 1)[1].split(
+            "esp_err_t usb_device_storage_init(", 1
+        )[0]
+        self.assertIn("ret = write_info_file(NORMAL_MOUNT_PATH,", failure)
+        self.assertIn("if (ret != ESP_OK) {\n        goto fail;", failure)
+        self.assertIn("set_normal_msc_unavailable(ret);", failure)
         self.assertIn("return ret;", failure)
 
     def test_info_file_reports_running_firmware_authenticity(self) -> None:
@@ -116,17 +116,14 @@ class SettingEditorFilePolicyTests(unittest.TestCase):
         self.assertIn("_binary_setting_editor_html_start", USB_SOURCE)
         self.assertIn("_binary_setting_editor_html_end", USB_SOURCE)
 
-    def test_editor_is_generated_before_configuration_and_msc_exposure(self) -> None:
-        generation = USB_SOURCE.index(
-            "ret = write_setting_editor_file(preflight_handle,"
+    def test_editor_is_generated_on_psram_before_msc_exposure(self) -> None:
+        creation = USB_SOURCE.split("static esp_err_t create_msc_storage(", 1)[1].split(
+            "esp_err_t usb_device_storage_init(", 1
+        )[0]
+        self.assertLess(
+            creation.index("ret = write_setting_editor_file(NORMAL_MOUNT_PATH,"),
+            creation.index("usb_diagnostics.normal_psram_ready = true;"),
         )
-        config_load = USB_SOURCE.index("config_storage_load(", generation)
-        msc_storage = USB_SOURCE.index(
-            "return create_msc_storage(progress_cb, progress_arg);", generation
-        )
-
-        self.assertLess(generation, config_load)
-        self.assertLess(config_load, msc_storage)
 
     def test_editor_uses_shared_read_only_synced_writer(self) -> None:
         start = USB_SOURCE.index("static esp_err_t write_setting_editor_file")
@@ -137,13 +134,12 @@ class SettingEditorFilePolicyTests(unittest.TestCase):
         self.assertIn("write_read_only_file", writer)
 
     def test_editor_failure_keeps_msc_unavailable(self) -> None:
-        start = USB_SOURCE.index(
-            "ret = write_setting_editor_file(preflight_handle,"
-        )
-        end = USB_SOURCE.index("usb_diagnostics.load_result", start)
-        failure = USB_SOURCE[start:end]
-
-        self.assertIn("set_storage_unavailable(ret);", failure)
+        failure = USB_SOURCE.split("static esp_err_t create_msc_storage(", 1)[1].split(
+            "esp_err_t usb_device_storage_init(", 1
+        )[0]
+        self.assertIn("ret = write_setting_editor_file(NORMAL_MOUNT_PATH,", failure)
+        self.assertIn("if (ret != ESP_OK) {\n        goto fail;", failure)
+        self.assertIn("set_normal_msc_unavailable(ret);", failure)
         self.assertIn("return ret;", failure)
 
     def test_long_filename_support_is_enabled(self) -> None:

@@ -67,6 +67,11 @@ static const update_source_context_t psram_source_context = {
     .state_mount_path = "/config",
     .source = FIRMWARE_UPDATE_SOURCE_PSRAM,
 };
+static const update_source_context_t normal_psram_source_context = {
+    .input_mount_path = "/msc",
+    .state_mount_path = "/config",
+    .source = FIRMWARE_UPDATE_SOURCE_PSRAM,
+};
 static const update_source_context_t *active_source = &flash_source_context;
 static volatile bool authentication_vbus_lost;
 
@@ -1049,6 +1054,39 @@ esp_err_t firmware_update_process_recovery(bool external_power_present) {
         return ESP_ERR_INVALID_STATE;
     }
     return process_update(&psram_source_context, true, false, 0.0f, true);
+}
+
+esp_err_t firmware_update_process_normal_psram(void) {
+    if (!usb_device_vbus_present()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return process_update(&normal_psram_source_context, true, false, 0.0f,
+                          true);
+}
+
+esp_err_t firmware_update_record_normal_failure(esp_err_t error,
+                                                const char *reason) {
+    esp_err_t ret;
+
+    if (reason == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ret = usb_device_storage_begin_app_io(UPDATE_STORAGE_TIMEOUT_MS);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    active_source = &normal_psram_source_context;
+    set_state(FIRMWARE_UPDATE_REJECTED, error);
+    ret = write_status(
+        "state=REJECTED\r\nreason=%s\r\nerror=%s\r\n"
+        "version=-\r\nhash=-\r\n",
+        reason, esp_err_to_name(error));
+    usb_device_storage_end_app_io();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "normal OTA failure result could not be saved: %s",
+                 esp_err_to_name(ret));
+    }
+    return ret;
 }
 
 static void confirmation_task(void *argument) {

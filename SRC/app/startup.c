@@ -709,23 +709,15 @@ void app_startup_run(void) {
                  esp_err_to_name(storage_result));
     }
 
-    if (storage_result == ESP_OK) {
-        imu_calibration_storage_result_t calibration_result =
-            usb_device_load_imu_calibration(
-                &imu_accel_calibration, &imu_calibration_diagnostics);
-
-        imu_accel_calibration_required =
-            calibration_result != IMU_CALIBRATION_STORAGE_VALID &&
-            calibration_result != IMU_CALIBRATION_STORAGE_RECOVERED;
-        ESP_LOGI(TAG, "mc_data.json=%s",
-                 imu_calibration_storage_result_name(calibration_result));
-        feed_startup_watchdog();
-    } else {
-        imu_calibration_diagnostics.result =
-            IMU_CALIBRATION_STORAGE_IO_ERROR;
-        imu_calibration_diagnostics.io_error = (int32_t) storage_result;
-        imu_accel_calibration_required = true;
-    }
+    imu_calibration_storage_result_t calibration_result =
+        usb_device_load_imu_calibration(
+            &imu_accel_calibration, &imu_calibration_diagnostics);
+    imu_accel_calibration_required =
+        calibration_result != IMU_CALIBRATION_STORAGE_VALID &&
+        calibration_result != IMU_CALIBRATION_STORAGE_RECOVERED;
+    ESP_LOGI(TAG, "mc_data.json=%s",
+             imu_calibration_storage_result_name(calibration_result));
+    feed_startup_watchdog();
     app_tasks_set_imu_accel_calibration(&imu_accel_calibration,
                                         &imu_calibration_diagnostics);
 
@@ -737,6 +729,11 @@ void app_startup_run(void) {
         ret != ESP_ERR_NOT_FOUND) {
         ESP_LOGW(TAG, "boot firmware-update processing failed: %s",
                  esp_err_to_name(ret));
+    }
+    if (storage_result == ESP_OK &&
+        usb_device_refresh_update_result() != ESP_OK) {
+        ESP_LOGW(TAG, "PSRAM update result refresh failed");
+        storage_result = ESP_FAIL;
     }
     firmware_update_get_diagnostics(&update_diagnostics);
     update_confirmation_required =
@@ -929,11 +926,18 @@ void app_startup_run(void) {
     }
 
     if (storage_result == ESP_OK && startup_gate_result == ESP_OK) {
-        usb_result = usb_device_request_msc();
+        usb_result = usb_device_refresh_update_result();
         if (usb_result != ESP_OK) {
-            ESP_LOGE(TAG, "USB MSC enable failed: %s",
+            ESP_LOGE(TAG, "PSRAM update result refresh failed: %s",
                      esp_err_to_name(usb_result));
             post_peripheral_failure(usb_result);
+        } else {
+            usb_result = usb_device_request_msc();
+            if (usb_result != ESP_OK) {
+                ESP_LOGE(TAG, "USB MSC enable failed: %s",
+                         esp_err_to_name(usb_result));
+                post_peripheral_failure(usb_result);
+            }
         }
     }
 
