@@ -7,7 +7,6 @@
 
 typedef enum {
     FIRMWARE_UPDATE_IDLE = 0,
-    FIRMWARE_UPDATE_DEFERRED_POWER,
     FIRMWARE_UPDATE_VALIDATING,
     FIRMWARE_UPDATE_WRITING,
     FIRMWARE_UPDATE_STAGED,
@@ -37,7 +36,6 @@ typedef struct {
     bool transfer_digest_verified;
     firmware_update_source_t source;
     float battery_voltage_v;
-    float minimum_battery_voltage_v;
     char target_partition[17];
     char image_version[33];
     char image_hash[8];
@@ -54,12 +52,10 @@ typedef struct {
 bool firmware_update_running_image_pending_verify(void);
 
 /**
- * @brief Reconcile update state files and apply UPDATE.BIN when permitted.
+ * @brief Reconcile previously staged update state without accepting input.
  *
- * Must run before TinyUSB is exposed and before normal application tasks.
- * USB power permits an update without a battery reading. Otherwise the
- * battery reading must be valid and strictly above the policy threshold.
- * A successful staging operation restarts and does not return.
+ * Must run before normal MSC exposure. UPDATE.BIN on the configuration Flash
+ * volume is ignored; only PSRAM recovery accepts a new update package.
  */
 esp_err_t firmware_update_process_boot(bool external_power_present,
                                        bool battery_valid,

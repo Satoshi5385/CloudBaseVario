@@ -40,7 +40,7 @@
 #define UPDATE_STORAGE_TIMEOUT_MS UINT32_C(1000)
 #define UPDATE_LED_PERIOD_MS UINT32_C(100)
 #define UPDATE_CONFIRMATION_DELAY_MS UINT32_C(10000)
-#define UPDATE_CONFIRMATION_TASK_STACK 3072U
+#define UPDATE_CONFIRMATION_TASK_STACK 8192U
 #define UPDATE_CONFIRMATION_TASK_PRIORITY 2U
 #define UPDATE_LED_TASK_STACK 2048U
 #define UPDATE_LED_TASK_PRIORITY 1U
@@ -151,10 +151,6 @@ static esp_err_t move_file_at(const char *mount_path, const char *from_name,
 
 static esp_err_t move_input_file(const char *from_name, const char *to_name) {
     return move_file_at(active_source->input_mount_path, from_name, to_name);
-}
-
-static esp_err_t move_state_file(const char *from_name, const char *to_name) {
-    return move_file_at(active_source->state_mount_path, from_name, to_name);
 }
 
 static esp_err_t write_text_atomic_at(const char *mount_path,
@@ -563,6 +559,31 @@ static esp_err_t write_pending_record(const esp_partition_t *target,
                                 &record, sizeof(record));
 }
 
+/* Keep the marker until the result is durable, so cleanup can be retried. */
+static esp_err_t finish_pending_cleanup(esp_err_t status_result,
+                                        firmware_update_state_t final_state,
+                                        esp_err_t final_error) {
+    esp_err_t ret = status_result;
+    if (ret == ESP_OK) {
+        ret = remove_state_if_present(UPDATE_PENDING_NAME);
+    }
+    if (ret != ESP_OK) {
+        set_state(FIRMWARE_UPDATE_PENDING_CONFIRMATION, ret);
+        return ret;
+    }
+    set_state(final_state, final_error);
+    return ESP_OK;
+}
+
+static esp_err_t discard_uncommitted_pending(esp_err_t update_error) {
+    esp_err_t cleanup_result = remove_state_if_present(UPDATE_PENDING_NAME);
+    if (cleanup_result != ESP_OK) {
+        set_state(FIRMWARE_UPDATE_PENDING_CONFIRMATION, cleanup_result);
+        return cleanup_result;
+    }
+    return update_error;
+}
+
 static esp_err_t reconcile_pending_file(const esp_app_desc_t *running_desc) {
     update_image_info_t pending_info;
     firmware_pending_record_t pending_record = {0};
@@ -583,13 +604,12 @@ static esp_err_t reconcile_pending_file(const esp_app_desc_t *running_desc) {
         update_diagnostics.source = FIRMWARE_UPDATE_SOURCE_PSRAM;
         portEXIT_CRITICAL(&update_lock);
         if (ret != ESP_OK) {
-            (void) move_state_file(UPDATE_PENDING_NAME, UPDATE_BAD_NAME);
-            set_state(FIRMWARE_UPDATE_REJECTED, ret);
-            (void) write_status(
+            esp_err_t status_result = write_status(
                 "state=REJECTED\r\nreason=pending record invalid\r\n"
                 "error=%s\r\nversion=-\r\nhash=-\r\n",
                 esp_err_to_name(ret));
-            return ESP_OK;
+            return finish_pending_cleanup(status_result,
+                                          FIRMWARE_UPDATE_REJECTED, ret);
         }
         if (pending_record_matches_partition(
                 &pending_record, running_partition, running_desc)) {
@@ -600,44 +620,40 @@ static esp_err_t reconcile_pending_file(const esp_app_desc_t *running_desc) {
                 "state=CONFIRMED\r\nversion=%s\r\nhash=%s\r\n",
                 metadata.version, metadata.git_hash);
             record_descriptor_info(running_desc);
-            if (ret == ESP_OK) {
-                ret = remove_state_if_present(UPDATE_PENDING_NAME);
-            }
-            if (ret != ESP_OK) {
-                set_state(FIRMWARE_UPDATE_PENDING_CONFIRMATION, ret);
-                return ret;
-            }
-            set_state(FIRMWARE_UPDATE_CONFIRMED, ESP_OK);
-            return ESP_OK;
+            return finish_pending_cleanup(ret, FIRMWARE_UPDATE_CONFIRMED,
+                                          ESP_OK);
         }
         if (last_invalid != NULL &&
             esp_ota_get_partition_description(last_invalid,
                                               &invalid_desc) == ESP_OK &&
             pending_record_matches_partition(
                 &pending_record, last_invalid, &invalid_desc)) {
-            (void) move_state_file(UPDATE_PENDING_NAME, UPDATE_BAD_NAME);
-            set_state(FIRMWARE_UPDATE_ROLLED_BACK, ESP_OK);
             (void) firmware_metadata_parse(pending_record.version,
                                            sizeof(pending_record.version),
                                            &metadata);
-            (void) write_status(
+            ret = write_status(
                 "state=ROLLED_BACK\r\nreason=staged image rolled back\r\n"
                 "version=%s\r\nhash=%s\r\n",
                 metadata.version, metadata.git_hash);
-            return ESP_OK;
+            return finish_pending_cleanup(ret, FIRMWARE_UPDATE_ROLLED_BACK,
+                                          ESP_OK);
         }
-        (void) move_state_file(UPDATE_PENDING_NAME, UPDATE_BAD_NAME);
-        set_state(FIRMWARE_UPDATE_ROLLED_BACK, ESP_ERR_INVALID_STATE);
-        (void) write_status(
+        ret = write_status(
             "state=ROLLED_BACK\r\n"
             "reason=staged image is not running\r\n"
             "version=%s\r\nhash=-\r\n",
             pending_record.version);
-        return ESP_OK;
+        return finish_pending_cleanup(ret, FIRMWARE_UPDATE_ROLLED_BACK,
+                                      ESP_ERR_INVALID_STATE);
     }
     if (ret != ESP_OK) {
+        set_state(FIRMWARE_UPDATE_PENDING_CONFIRMATION, ret);
         return ret;
     }
+    active_source = &flash_source_context;
+    portENTER_CRITICAL(&update_lock);
+    update_diagnostics.source = FIRMWARE_UPDATE_SOURCE_FLASH;
+    portEXIT_CRITICAL(&update_lock);
     ret = inspect_image_at(active_source->state_mount_path,
                            UPDATE_PENDING_NAME, &pending_info, NULL);
     if (ret == ESP_OK &&
@@ -651,21 +667,16 @@ static esp_err_t reconcile_pending_file(const esp_app_desc_t *running_desc) {
             "state=CONFIRMED\r\nversion=%s\r\nhash=%s\r\n",
             metadata.version, metadata.git_hash);
         record_descriptor_info(running_desc);
-        if (ret == ESP_OK) {
-            ret = remove_state_if_present(UPDATE_PENDING_NAME);
-        }
+        ret = finish_pending_cleanup(ret, FIRMWARE_UPDATE_CONFIRMED,
+                                     ESP_OK);
         if (ret != ESP_OK) {
-            set_state(FIRMWARE_UPDATE_PENDING_CONFIRMATION, ret);
             ESP_LOGE(TAG, "pending update cleanup failed: %s",
                      esp_err_to_name(ret));
-            return ret;
         }
-        set_state(FIRMWARE_UPDATE_CONFIRMED, ESP_OK);
-        return ESP_OK;
+        return ret;
     }
 
-    (void) move_state_file(UPDATE_PENDING_NAME, UPDATE_BAD_NAME);
-    set_state(FIRMWARE_UPDATE_ROLLED_BACK, ret);
+    esp_err_t inspect_result = ret;
     if (ret == ESP_OK) {
         (void) firmware_metadata_parse(pending_info.descriptor.version,
                                        sizeof(pending_info.descriptor.version),
@@ -673,11 +684,12 @@ static esp_err_t reconcile_pending_file(const esp_app_desc_t *running_desc) {
     } else {
         (void) firmware_metadata_parse(NULL, 0U, &metadata);
     }
-    (void) write_status(
+    ret = write_status(
         "state=ROLLED_BACK\r\nreason=staged image is not running\r\n"
         "version=%s\r\nhash=%s\r\n",
         metadata.version, metadata.git_hash);
-    return ESP_OK;
+    return finish_pending_cleanup(ret, FIRMWARE_UPDATE_ROLLED_BACK,
+                                  inspect_result);
 }
 
 static esp_err_t apply_update(const update_image_info_t *info) {
@@ -843,19 +855,7 @@ static esp_err_t apply_update(const update_image_info_t *info) {
         return ret;
     }
 
-    if (active_source->source == FIRMWARE_UPDATE_SOURCE_PSRAM) {
-        if (file_exists_at(active_source->state_mount_path,
-                           UPDATE_INPUT_NAME)) {
-            ret = move_file_at(active_source->state_mount_path,
-                               UPDATE_INPUT_NAME, UPDATE_BAD_NAME);
-            if (ret != ESP_OK) {
-                return ret;
-            }
-        }
-        ret = write_pending_record(target, info);
-    } else {
-        ret = move_input_file(UPDATE_INPUT_NAME, UPDATE_PENDING_NAME);
-    }
+    ret = write_pending_record(target, info);
     if (ret != ESP_OK) {
         return ret;
     }
@@ -865,18 +865,15 @@ static esp_err_t apply_update(const update_image_info_t *info) {
         metadata.version, metadata.git_hash, (unsigned int) info->size,
         target->label);
     if (ret != ESP_OK) {
-        (void) move_state_file(UPDATE_PENDING_NAME, UPDATE_BAD_NAME);
-        return ret;
+        return discard_uncommitted_pending(ret);
     }
     if (active_source->source == FIRMWARE_UPDATE_SOURCE_PSRAM &&
         !usb_device_vbus_present()) {
-        (void) move_state_file(UPDATE_PENDING_NAME, UPDATE_BAD_NAME);
-        return ESP_ERR_INVALID_STATE;
+        return discard_uncommitted_pending(ESP_ERR_INVALID_STATE);
     }
     ret = esp_ota_set_boot_partition(target);
     if (ret != ESP_OK) {
-        (void) move_state_file(UPDATE_PENDING_NAME, UPDATE_BAD_NAME);
-        return ret;
+        return discard_uncommitted_pending(ret);
     }
 
     set_state(FIRMWARE_UPDATE_STAGED, ESP_OK);
@@ -906,19 +903,17 @@ static esp_err_t process_update(const update_source_context_t *source,
     bool project_mismatch = false;
     bool update_power_allowed;
 
-    if (source == NULL) {
+    if (source == NULL || source->source != FIRMWARE_UPDATE_SOURCE_PSRAM) {
         return ESP_ERR_INVALID_ARG;
     }
     active_source = source;
-    update_power_allowed = firmware_update_policy_power_allowed(
-        external_power_present, battery_valid, battery_voltage_v);
+    update_power_allowed = external_power_present &&
+                           usb_device_vbus_present();
 
     portENTER_CRITICAL(&update_lock);
     update_diagnostics.external_power_present = external_power_present;
     update_diagnostics.battery_valid = battery_valid;
     update_diagnostics.battery_voltage_v = battery_voltage_v;
-    update_diagnostics.minimum_battery_voltage_v =
-        FIRMWARE_UPDATE_MIN_BATTERY_V;
     update_diagnostics.update_power_allowed = update_power_allowed;
     update_diagnostics.transfer_digest_verified = false;
     update_diagnostics.source = source->source;
@@ -957,20 +952,16 @@ static esp_err_t process_update(const update_source_context_t *source,
         return ESP_OK;
     }
     if (!update_power_allowed) {
-        set_state(FIRMWARE_UPDATE_DEFERRED_POWER, ESP_OK);
+        set_state(FIRMWARE_UPDATE_REJECTED, ESP_ERR_INVALID_STATE);
         (void) write_status(
-            "state=DEFERRED\r\n"
-            "reason=USB power absent and battery not above threshold\r\n"
+            "state=REJECTED\r\n"
+            "reason=USB VBUS absent\r\n"
             "external_power=%d\r\n"
-            "battery_valid=%d\r\n"
-            "battery_v=%.2f\r\n"
-            "threshold_v=%.2f\r\n"
+            "error=%s\r\n"
             "version=-\r\nhash=-\r\n",
-            external_power_present, battery_valid,
-            (double) battery_voltage_v,
-            (double) FIRMWARE_UPDATE_MIN_BATTERY_V);
+            external_power_present, esp_err_to_name(ESP_ERR_INVALID_STATE));
         usb_device_storage_end_app_io();
-        return ESP_OK;
+        return ESP_ERR_INVALID_STATE;
     }
 
     set_state(FIRMWARE_UPDATE_VALIDATING, ESP_OK);
@@ -1004,8 +995,14 @@ static esp_err_t process_update(const update_source_context_t *source,
 
     ret = apply_update(&image_info);
     if (ret != ESP_OK) {
-        (void) reject_input(ret, "OTA write or verification failed",
-                            &image_info);
+        firmware_update_state_t state;
+        portENTER_CRITICAL(&update_lock);
+        state = update_diagnostics.state;
+        portEXIT_CRITICAL(&update_lock);
+        if (state != FIRMWARE_UPDATE_PENDING_CONFIRMATION) {
+            (void) reject_input(ret, "OTA write or verification failed",
+                                &image_info);
+        }
         usb_device_storage_end_app_io();
     }
     return ret;
@@ -1014,9 +1011,36 @@ static esp_err_t process_update(const update_source_context_t *source,
 esp_err_t firmware_update_process_boot(bool external_power_present,
                                        bool battery_valid,
                                        float battery_voltage_v) {
-    return process_update(&flash_source_context, external_power_present,
-                          battery_valid,
-                          battery_voltage_v, false);
+    const esp_app_desc_t *running_desc = esp_app_get_description();
+    esp_err_t ret;
+
+    active_source = &flash_source_context;
+    portENTER_CRITICAL(&update_lock);
+    update_diagnostics.external_power_present = external_power_present;
+    update_diagnostics.battery_valid = battery_valid;
+    update_diagnostics.battery_voltage_v = battery_voltage_v;
+    update_diagnostics.update_power_allowed = false;
+    update_diagnostics.source = FIRMWARE_UPDATE_SOURCE_NONE;
+    portEXIT_CRITICAL(&update_lock);
+
+    if (firmware_update_running_image_pending_verify()) {
+        record_descriptor_info(running_desc);
+        portENTER_CRITICAL(&update_lock);
+        update_diagnostics.state = FIRMWARE_UPDATE_PENDING_CONFIRMATION;
+        update_diagnostics.confirmation_required = true;
+        portEXIT_CRITICAL(&update_lock);
+        return ESP_OK;
+    }
+
+    ret = usb_device_storage_begin_app_io(UPDATE_STORAGE_TIMEOUT_MS);
+    if (ret != ESP_OK) {
+        set_state(FIRMWARE_UPDATE_STORAGE_BUSY, ret);
+        return ret;
+    }
+    ret = reconcile_pending_file(running_desc);
+    (void) watchdog_service_feed(WATCHDOG_ACTOR_STARTUP);
+    usb_device_storage_end_app_io();
+    return ret;
 }
 
 esp_err_t firmware_update_process_recovery(bool external_power_present) {
@@ -1033,6 +1057,7 @@ static void confirmation_task(void *argument) {
     const esp_app_desc_t *running_desc = NULL;
     const esp_partition_t *running_partition = NULL;
     firmware_pending_record_t pending_record = {0};
+    update_image_info_t legacy_pending_info;
     esp_err_t record_result;
     esp_err_t ret;
     firmware_metadata_t metadata;
@@ -1069,24 +1094,33 @@ static void confirmation_task(void *argument) {
         portENTER_CRITICAL(&update_lock);
         update_diagnostics.source = FIRMWARE_UPDATE_SOURCE_PSRAM;
         portEXIT_CRITICAL(&update_lock);
-        if (record_result != ESP_OK ||
+        if (record_result == ESP_OK &&
             !pending_record_matches_partition(
                 &pending_record, running_partition, running_desc)) {
-            if (record_result == ESP_OK) {
-                record_result = ESP_ERR_INVALID_STATE;
-            }
-            (void) move_state_file(UPDATE_PENDING_NAME, UPDATE_BAD_NAME);
-            (void) write_status(
-                "state=REJECTED\r\nreason=pending record invalid\r\n"
-                "error=%s\r\nversion=-\r\nhash=-\r\n",
-                esp_err_to_name(record_result));
-            usb_device_storage_end_app_io();
-            set_state(FIRMWARE_UPDATE_PENDING_CONFIRMATION, record_result);
-            ESP_LOGE(TAG, "OTA pending record validation failed: %s",
-                     esp_err_to_name(record_result));
-            vTaskDelete(NULL);
-            return;
+            record_result = ESP_ERR_INVALID_STATE;
         }
+    } else if (record_result == ESP_OK) {
+        portENTER_CRITICAL(&update_lock);
+        update_diagnostics.source = FIRMWARE_UPDATE_SOURCE_FLASH;
+        portEXIT_CRITICAL(&update_lock);
+        record_result = inspect_image_at(active_source->state_mount_path,
+                                         UPDATE_PENDING_NAME,
+                                         &legacy_pending_info, NULL);
+        if (record_result == ESP_OK &&
+            memcmp(legacy_pending_info.descriptor.app_elf_sha256,
+                   running_desc->app_elf_sha256,
+                   sizeof(running_desc->app_elf_sha256)) != 0) {
+            record_result = ESP_ERR_INVALID_STATE;
+        }
+    }
+    if (record_result != ESP_OK) {
+        usb_device_storage_end_app_io();
+        set_state(FIRMWARE_UPDATE_PENDING_CONFIRMATION, record_result);
+        ESP_LOGE(TAG, "OTA pending marker validation failed: %s",
+                 esp_err_to_name(record_result));
+        (void) esp_ota_mark_app_invalid_rollback_and_reboot();
+        vTaskDelete(NULL);
+        return;
     }
 
     ret = esp_ota_mark_app_valid_cancel_rollback();
@@ -1196,8 +1230,6 @@ void firmware_update_get_diagnostics(
 
 const char *firmware_update_state_name(firmware_update_state_t state) {
     switch (state) {
-        case FIRMWARE_UPDATE_DEFERRED_POWER:
-            return "DEFERRED";
         case FIRMWARE_UPDATE_VALIDATING:
             return "VALIDATING";
         case FIRMWARE_UPDATE_WRITING:

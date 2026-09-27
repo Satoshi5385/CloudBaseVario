@@ -3234,7 +3234,7 @@ static void console_diag_status(void) {
         " written=%" PRIu32 " source=%s digest_verified=%d"
         " confirm=%d workers=%d"
         " power_allowed=%d ext_power=%d battery_valid=%d"
-        " battery_v=%.2f threshold_v=%.2f target=%s"
+        " battery_v=%.2f target=%s"
         " version=%s hash=%s fingerprint=%s\r\n",
         firmware_update_state_name(update.state),
         esp_err_to_name(update.last_error), update.image_size_bytes,
@@ -3244,7 +3244,6 @@ static void console_diag_status(void) {
         update.required_workers_started, update.update_power_allowed,
         update.external_power_present, update.battery_valid,
         (double) update.battery_voltage_v,
-        (double) update.minimum_battery_voltage_v,
         update_target, update_version, update_hash, update_fingerprint);
     console_writef(
         "WATCHDOG reset=%s action=%s recoveries=%" PRIu32

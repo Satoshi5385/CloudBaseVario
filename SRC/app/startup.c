@@ -304,6 +304,7 @@ static void recovery_stop(esp_err_t error, const char *message) {
 
 static void run_recovery_mode(void) {
     usb_device_diagnostics_t diagnostics = {0};
+    firmware_update_diagnostics_t update_diagnostics = {0};
     esp_err_t ret;
 
     watchdog_service_mark_stage(WATCHDOG_STAGE_INITIALIZING);
@@ -366,6 +367,13 @@ static void run_recovery_mode(void) {
         if (!system_io_external_power_present()) {
             recovery_stop(ESP_ERR_INVALID_STATE,
                           "USB VBUS lost during recovery update");
+        }
+        firmware_update_get_diagnostics(&update_diagnostics);
+        if ((update_diagnostics.state == FIRMWARE_UPDATE_PENDING_CONFIRMATION &&
+             update_diagnostics.last_error != ESP_OK) ||
+            update_diagnostics.state == FIRMWARE_UPDATE_STORAGE_BUSY) {
+            recovery_stop(update_diagnostics.last_error,
+                          "recovery pending-state cleanup failed");
         }
         if (ret == ESP_ERR_NOT_FOUND) {
             ESP_LOGW(TAG, "safe eject completed without UPDATE.BIN");
@@ -736,6 +744,7 @@ void app_startup_run(void) {
     usb_msc_gate_required =
         update_confirmation_required ||
         update_diagnostics.state == FIRMWARE_UPDATE_PENDING_CONFIRMATION ||
+        update_diagnostics.state == FIRMWARE_UPDATE_STORAGE_BUSY ||
         imu_accel_calibration_required;
     ret = firmware_update_begin_confirmation();
     if (ret != ESP_OK) {
