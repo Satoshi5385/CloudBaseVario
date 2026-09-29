@@ -20,6 +20,27 @@ def body(source: str, start_text: str, end_text: str) -> str:
 
 
 class RecoveryModePolicyTests(unittest.TestCase):
+    def test_recovery_flash_boot_restarts_without_storage_shutdown(self) -> None:
+        command = body(
+            STARTUP,
+            "static void recovery_service_cdc(void)",
+            "static void recovery_stop",
+        )
+        self.assertIn('strcmp(command, "FLASH BOOT") == 0', command)
+        self.assertIn("RTC_CNTL_FORCE_DOWNLOAD_BOOT", command)
+        self.assertIn("esp_restart();", command)
+        self.assertNotIn("usb_device_wait_for_host_release", command)
+        self.assertNotIn("usb_device_stop", command)
+
+    def test_recovery_status_reports_previous_reset(self) -> None:
+        diagnostics = body(
+            STARTUP,
+            "static void recovery_write_diagnostics(void)",
+            "static void recovery_service_cdc(void)",
+        )
+        self.assertIn("watchdog_service_get_diagnostics(&watchdog)", diagnostics)
+        self.assertIn('"WATCHDOG reset=%s action=%s previous_stage=%s', diagnostics)
+
     def test_recovery_gesture_is_early_bounded_and_manual_recovery_wins(self) -> None:
         gesture = body(
             STARTUP,
@@ -95,7 +116,7 @@ class RecoveryModePolicyTests(unittest.TestCase):
         self.assertIn("MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT", recovery_storage)
         self.assertIn("RECOVERY_DISK_BYTES", recovery_storage)
         self.assertIn("RECOVERY_SECTOR_BYTES", recovery_storage)
-        self.assertIn("seed_recovery_volume();", recovery_storage)
+        self.assertIn("seed_recovery_volume(progress_cb, progress_arg);", recovery_storage)
         self.assertIn("esp_vfs_fat_spiflash_mount_rw_wl(", recovery_storage)
         self.assertNotIn("create_msc_storage(", recovery_storage)
         self.assertNotIn("tinyusb_msc_new_storage_spiflash", recovery_storage)

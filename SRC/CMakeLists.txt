@@ -60,6 +60,7 @@ idf_component_register(
         esp_driver_i2c
         esp_driver_ledc
         esp_driver_uart
+        espcoredump
         esp_hw_support
         esp_pm
         esp_psram
@@ -70,6 +71,7 @@ idf_component_register(
         heap
         cjson
         nvs_flash
+        soc
         spi_flash
         wear_levelling
 )

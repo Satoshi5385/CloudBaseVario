@@ -30,21 +30,25 @@
 #include "platform/switch_preferences.h"
 #include "platform/usb_device_service.h"
 #include "platform/watchdog_service.h"
+#include "soc/rtc_cntl_reg.h"
+#include "soc/soc.h"
 
 #if !CONFIG_IDF_TARGET_ESP32S3
 #error "CloudBaseVario initial firmware targets ESP32-S3"
-#endif
-
-#if CONFIG_FREERTOS_UNICORE
-#error "CloudBaseVario requires the standard dual-core ESP-IDF FreeRTOS configuration"
 #endif
 
 #if CONFIG_FREERTOS_SMP
 #error "CloudBaseVario does not use the experimental Amazon SMP FreeRTOS kernel"
 #endif
 
+#if CONFIG_FREERTOS_UNICORE
+#if CONFIG_FREERTOS_NUMBER_OF_CORES != 1
+#error "Unicore builds require one FreeRTOS core"
+#endif
+#else
 #if CONFIG_FREERTOS_NUMBER_OF_CORES != 2
-#error "CloudBaseVario requires FreeRTOS on both ESP32-S3 cores"
+#error "Dual-core builds require two FreeRTOS cores"
+#endif
 #endif
 
 #if CONFIG_FREERTOS_HZ != 1000
@@ -80,16 +84,22 @@
 #error "The bootloader RTC watchdog must stop before app_main"
 #endif
 
-#if !CONFIG_ESP_INT_WDT || CONFIG_ESP_INT_WDT_TIMEOUT_MS != 300 || \
-    !CONFIG_ESP_INT_WDT_CHECK_CPU1
-#error "CloudBaseVario requires the 300 ms interrupt watchdog on both CPUs"
+#if !CONFIG_ESP_INT_WDT || CONFIG_ESP_INT_WDT_TIMEOUT_MS != 300
+#error "CloudBaseVario requires the 300 ms interrupt watchdog"
+#endif
+
+#if !CONFIG_FREERTOS_UNICORE && !CONFIG_ESP_INT_WDT_CHECK_CPU1
+#error "Dual-core builds require the interrupt watchdog on CPU1"
 #endif
 
 #if !CONFIG_ESP_TASK_WDT_EN || !CONFIG_ESP_TASK_WDT_INIT || \
     !CONFIG_ESP_TASK_WDT_PANIC || CONFIG_ESP_TASK_WDT_TIMEOUT_S != 5 || \
-    !CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 || \
-    !CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+    !CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
 #error "CloudBaseVario requires the 5 second panic Task Watchdog"
+#endif
+
+#if !CONFIG_FREERTOS_UNICORE && !CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+#error "Dual-core builds require the Task Watchdog on CPU1 Idle"
 #endif
 
 #if !CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT || \
@@ -122,7 +132,11 @@
 #define RECOVERY_DIAGNOSTIC_CAPACITY 768U
 #define STARTUP_PREP_TASK_STACK_BYTES UINT32_C(4096)
 #define STARTUP_PREP_TASK_PRIORITY ((UBaseType_t) 5U)
+#if CONFIG_FREERTOS_UNICORE
+#define STARTUP_PREP_TASK_CORE ((BaseType_t) 0)
+#else
 #define STARTUP_PREP_TASK_CORE ((BaseType_t) 1)
+#endif
 #define UPDATE_CONFIRMATION_USB_WAIT_MS UINT32_C(15000)
 #define STARTUP_BATTERY_SAMPLE_PERIOD_MS UINT32_C(100)
 #define STARTUP_BATTERY_SAMPLE_COUNT UINT32_C(5)
@@ -200,11 +214,13 @@ static startup_boot_gesture_t startup_recovery_gesture(void) {
 static void recovery_write_diagnostics(void) {
     usb_device_diagnostics_t usb = {0};
     firmware_update_diagnostics_t update = {0};
+    watchdog_diagnostics_t watchdog = {0};
     char text[RECOVERY_DIAGNOSTIC_CAPACITY];
     int length;
 
     usb_device_get_diagnostics(&usb);
     firmware_update_get_diagnostics(&update);
+    watchdog_service_get_diagnostics(&watchdog);
     length = snprintf(
         text, sizeof(text),
         "RECOVERY medium=%s config_ready=%d config_error=%s"
@@ -238,6 +254,30 @@ static void recovery_write_diagnostics(void) {
     if (length > 0 && (size_t) length < sizeof(text)) {
         (void) usb_device_write(text);
     }
+    length = snprintf(
+        text, sizeof(text),
+        "WATCHDOG reset=%s action=%s previous_stage=%s suspected=%s"
+        " record_valid=%d recoveries=%" PRIu32 "\r\n",
+        watchdog_reset_kind_name(watchdog.reset_kind),
+        watchdog_boot_action_name(watchdog.boot_action),
+        watchdog_stage_name(watchdog.previous_stage),
+        watchdog_actor_name(watchdog.suspected_actor),
+        watchdog.recovery_record_valid, watchdog.watchdog_reset_count);
+    if (length > 0 && (size_t) length < sizeof(text)) {
+        (void) usb_device_write(text);
+    }
+    length = snprintf(
+        text, sizeof(text),
+        "CRASH state=%s bytes=%" PRIu32 " check=%s(%d) copy=%s(%d)"
+        " report=%s(%d)\r\n",
+        usb_device_crash_dump_state_name(usb.crash_dump_state),
+        usb.crash_dump_size_bytes,
+        esp_err_to_name(usb.crash_check_error), (int) usb.crash_check_error,
+        esp_err_to_name(usb.crash_copy_error), (int) usb.crash_copy_error,
+        esp_err_to_name(usb.crash_report_error), (int) usb.crash_report_error);
+    if (length > 0 && (size_t) length < sizeof(text)) {
+        (void) usb_device_write(text);
+    }
 }
 
 static void recovery_service_cdc(void) {
@@ -254,6 +294,10 @@ static void recovery_service_cdc(void) {
                 command[command_length] = '\0';
                 if (strcmp(command, "DIAG STATUS") == 0) {
                     recovery_write_diagnostics();
+                } else if (strcmp(command, "FLASH BOOT") == 0) {
+                    REG_SET_BIT(RTC_CNTL_OPTION1_REG,
+                                RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+                    esp_restart();
                 }
                 command_length = 0U;
             } else if (value >= UINT8_C(0x20) &&
@@ -695,7 +739,7 @@ void app_startup_run(void) {
             switch_load_result = SWITCH_PREFERENCES_LOAD_NOT_FOUND;
         }
     }
-    ret = app_power_init();
+    ret = app_power_init(external_power_present);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "power management entered safe fallback: %s", esp_err_to_name(ret));
     }
@@ -748,20 +792,6 @@ void app_startup_run(void) {
         ESP_LOGE(TAG, "OTA confirmation task unavailable: %s",
                  esp_err_to_name(ret));
         startup_gate_result = ret;
-    }
-
-    if (external_power_present) {
-        usb_result = usb_device_start();
-        if (usb_result != ESP_OK) {
-            ESP_LOGW(TAG, "early TinyUSB CDC diagnostics unavailable: %s",
-                     esp_err_to_name(usb_result));
-        } else if (usb_msc_gate_required) {
-            ESP_LOGI(TAG,
-                     "USB CDC started; MSC medium remains APP-owned until startup gates clear");
-        }
-    } else {
-        ESP_LOGI(TAG,
-                 "USB VBUS absent; TinyUSB task and PHY remain stopped");
     }
 
     ret = app_resources_init();
@@ -841,17 +871,12 @@ void app_startup_run(void) {
     if (storage_result != ESP_OK) {
         post_peripheral_failure(storage_result);
     }
-    if (usb_result != ESP_OK && usb_result != storage_result) {
-        post_peripheral_failure(usb_result);
-    }
     if (startup_gate_result != ESP_OK &&
-        startup_gate_result != storage_result &&
-        startup_gate_result != usb_result) {
+        startup_gate_result != storage_result) {
         post_peripheral_failure(startup_gate_result);
     }
     if (startup_sound_result != ESP_OK &&
         startup_sound_result != storage_result &&
-        startup_sound_result != usb_result &&
         startup_sound_result != startup_gate_result) {
         ESP_LOGW(TAG, "startup sound unavailable: %s",
                  esp_err_to_name(startup_sound_result));

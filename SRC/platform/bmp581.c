@@ -14,7 +14,8 @@
 
 #define BMP581_I2C_ADDRESS UINT16_C(0x46)
 #define BMP581_I2C_TIMEOUT_MS 5
-#define BMP581_RESET_SETTLE_MS UINT32_C(2)
+/* Two RTOS ticks can elapse in less than the 2 ms soft-reset maximum. */
+#define BMP581_RESET_SETTLE_MS UINT32_C(10)
 
 #define BMP581_REG_CHIP_ID UINT8_C(0x01)
 #define BMP581_REG_INT_CONFIG UINT8_C(0x14)
@@ -57,6 +58,41 @@ static bool bmp581_isr_registered = false;
 static portMUX_TYPE data_ready_lock = portMUX_INITIALIZER_UNLOCKED;
 static int64_t latest_data_ready_timestamp_us = 0;
 static uint32_t pending_data_ready_count = 0U;
+static portMUX_TYPE init_diagnostics_lock = portMUX_INITIALIZER_UNLOCKED;
+static bmp581_init_diagnostics_t init_diagnostics = {
+    .error = ESP_ERR_INVALID_STATE,
+    .stage = "not_started",
+    .first_error = ESP_OK,
+    .first_stage = "-",
+};
+
+static void record_init_result(esp_err_t error, const char *stage,
+                               uint8_t chip_id, uint8_t interrupt_status,
+                               uint8_t status) {
+    portENTER_CRITICAL(&init_diagnostics_lock);
+    init_diagnostics.error = error;
+    init_diagnostics.stage = stage;
+    init_diagnostics.chip_id = chip_id;
+    init_diagnostics.interrupt_status = interrupt_status;
+    init_diagnostics.status = status;
+    if (error != ESP_OK) {
+        if (init_diagnostics.failed_attempts == 0U) {
+            init_diagnostics.first_error = error;
+            init_diagnostics.first_stage = stage;
+        }
+        init_diagnostics.failed_attempts++;
+    }
+    portEXIT_CRITICAL(&init_diagnostics_lock);
+}
+
+void bmp581_get_init_diagnostics(bmp581_init_diagnostics_t *diagnostics) {
+    if (diagnostics == NULL) {
+        return;
+    }
+    portENTER_CRITICAL(&init_diagnostics_lock);
+    *diagnostics = init_diagnostics;
+    portEXIT_CRITICAL(&init_diagnostics_lock);
+}
 
 static void IRAM_ATTR data_ready_isr(void *context) {
     BaseType_t high_priority_task_woken = pdFALSE;
@@ -238,35 +274,50 @@ esp_err_t bmp581_init(i2c_master_bus_handle_t bus_handle,
     uint8_t osr_effective = 0U;
     uint8_t interrupt_readback[2] = {0U};
     esp_err_t ret = ESP_OK;
+    const char *stage = "arguments";
+
+    portENTER_CRITICAL(&init_diagnostics_lock);
+    init_diagnostics.attempts++;
+    portEXIT_CRITICAL(&init_diagnostics_lock);
 
     if (bus_handle == NULL || sensor_task == NULL) {
+        record_init_result(ESP_ERR_INVALID_ARG, stage, chip_id,
+                           interrupt_status, status);
         return ESP_ERR_INVALID_ARG;
     }
     if (bmp581_device != NULL || bmp581_isr_registered) {
+        stage = "previous_device_cleanup";
         ret = bmp581_deinit();
         if (ret != ESP_OK) {
+            record_init_result(ret, stage, chip_id, interrupt_status, status);
             return ret;
         }
     }
 
+    stage = "add_device";
     ret = i2c_master_bus_add_device(bus_handle, &device_config, &bmp581_device);
     if (ret != ESP_OK) {
+        record_init_result(ret, stage, chip_id, interrupt_status, status);
         return ret;
     }
 
+    stage = "chip_id";
     ret = bmp581_read_registers(BMP581_REG_CHIP_ID, &chip_id, sizeof(chip_id));
     if (ret == ESP_OK && chip_id != BMP581_CHIP_ID) {
         ret = ESP_ERR_NOT_FOUND;
     }
     if (ret == ESP_OK) {
+        stage = "soft_reset";
         ret = bmp581_write_register(BMP581_REG_COMMAND, BMP581_SOFT_RESET_COMMAND);
     }
     if (ret == ESP_OK) {
         vTaskDelay(pdMS_TO_TICKS(BMP581_RESET_SETTLE_MS));
+        stage = "reset_interrupt_status";
         ret = bmp581_read_registers(BMP581_REG_INT_STATUS, &interrupt_status,
                                     sizeof(interrupt_status));
     }
     if (ret == ESP_OK) {
+        stage = "reset_status";
         ret = bmp581_read_registers(BMP581_REG_STATUS, &status, sizeof(status));
     }
     if (ret == ESP_OK &&
@@ -275,25 +326,32 @@ esp_err_t bmp581_init(i2c_master_bus_handle_t bus_handle,
         ret = ESP_ERR_INVALID_STATE;
     }
     if (ret == ESP_OK) {
+        stage = "dsp_config";
         ret = bmp581_write_register(BMP581_REG_DSP_CONFIG, BMP581_DSP_CONFIG_VALUE);
     }
     if (ret == ESP_OK) {
+        stage = "dsp_iir";
         ret = bmp581_write_register(BMP581_REG_DSP_IIR, BMP581_DSP_IIR_VALUE);
     }
     if (ret == ESP_OK) {
+        stage = "osr_config";
         ret = bmp581_write_register(BMP581_REG_OSR_CONFIG, BMP581_OSR_CONFIG_VALUE);
     }
     if (ret == ESP_OK) {
+        stage = "odr_config";
         ret = bmp581_write_register(BMP581_REG_ODR_CONFIG, BMP581_ODR_CONFIG_VALUE);
     }
     if (ret == ESP_OK) {
+        stage = "dsp_readback";
         ret = bmp581_read_registers(BMP581_REG_DSP_CONFIG, dsp_readback, sizeof(dsp_readback));
     }
     if (ret == ESP_OK) {
+        stage = "measurement_readback";
         ret = bmp581_read_registers(BMP581_REG_OSR_CONFIG, measurement_readback,
                                     sizeof(measurement_readback));
     }
     if (ret == ESP_OK) {
+        stage = "osr_effective";
         ret = bmp581_read_registers(BMP581_REG_OSR_EFF, &osr_effective, sizeof(osr_effective));
     }
     if (ret == ESP_OK &&
@@ -304,26 +362,32 @@ esp_err_t bmp581_init(i2c_master_bus_handle_t bus_handle,
         ret = ESP_ERR_INVALID_STATE;
     }
     if (ret == ESP_OK) {
+        stage = "disable_interrupt";
         ret = bmp581_write_register(BMP581_REG_INT_SOURCE,
                                     BMP581_INT_SOURCE_DISABLED);
     }
     if (ret == ESP_OK) {
+        stage = "clear_interrupt_status";
         ret = bmp581_read_registers(BMP581_REG_INT_STATUS,
                                     &interrupt_status,
                                     sizeof(interrupt_status));
     }
     if (ret == ESP_OK) {
+        stage = "interrupt_config";
         ret = bmp581_write_register(BMP581_REG_INT_CONFIG,
                                     BMP581_INT_CONFIG_VALUE);
     }
     if (ret == ESP_OK) {
+        stage = "interrupt_gpio";
         ret = configure_data_ready_gpio(sensor_task);
     }
     if (ret == ESP_OK) {
+        stage = "interrupt_source";
         ret = bmp581_write_register(BMP581_REG_INT_SOURCE,
                                     BMP581_INT_SOURCE_DATA_READY);
     }
     if (ret == ESP_OK) {
+        stage = "interrupt_readback";
         ret = bmp581_read_registers(BMP581_REG_INT_CONFIG,
                                     interrupt_readback,
                                     sizeof(interrupt_readback));
@@ -335,11 +399,13 @@ esp_err_t bmp581_init(i2c_master_bus_handle_t bus_handle,
     }
 
     if (ret != ESP_OK) {
+        record_init_result(ret, stage, chip_id, interrupt_status, status);
         ESP_LOGW(TAG, "initialization failed: %s", esp_err_to_name(ret));
         (void) bmp581_deinit();
         return ret;
     }
 
+    record_init_result(ESP_OK, "ready", chip_id, interrupt_status, status);
     ESP_LOGI(TAG, "online address=0x%02x chip_id=0x%02x", BMP581_I2C_ADDRESS, chip_id);
     return ESP_OK;
 }

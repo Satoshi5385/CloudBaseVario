@@ -32,12 +32,12 @@ class LowVoltagePolicyTests(unittest.TestCase):
         sound = STARTUP_SOURCE.index("app_tasks_play_startup_sound(")
         storage = STARTUP_SOURCE.index("usb_device_storage_init(")
         update = STARTUP_SOURCE.index("firmware_update_process_boot(")
-        usb = STARTUP_SOURCE.index("usb_device_start();")
+        workers = STARTUP_SOURCE.index("ret = app_tasks_start();")
         self.assertLess(gate, safe_stop)
         self.assertLess(safe_stop, sound)
         self.assertLess(safe_stop, storage)
         self.assertLess(safe_stop, update)
-        self.assertLess(safe_stop, usb)
+        self.assertLess(safe_stop, workers)
 
     def test_runtime_shutdown_is_raw_and_latched_through_storage(self) -> None:
         self.assertRegex(

@@ -100,7 +100,7 @@ class LowPowerSafeStopPolicyTests(unittest.TestCase):
             POWER.index("esp_err_t app_power_prepare_safe_stop") :
             POWER.index("void app_power_get_diagnostics")
         ]
-        self.assertIn("app_power_init();", prepare)
+        self.assertIn("app_power_init(false);", prepare)
         self.assertIn("app_power_enter_safe_stop();", prepare)
         self.assertIn("esp_pm_lock_acquire(no_light_sleep_lock)", prepare)
         self.assertIn("esp_pm_lock_release(no_light_sleep_lock)", prepare)

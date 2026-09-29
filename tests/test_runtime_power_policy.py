@@ -15,6 +15,7 @@ AUDIO_OUTPUT = (ROOT / "SRC/platform/audio_output.c").read_text(
     encoding="utf-8"
 )
 DEFAULTS = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
+POWER = (ROOT / "SRC/platform/app_power.c").read_text(encoding="utf-8")
 
 
 def function_body(source: str, signature: str, next_signature: str) -> str:
@@ -24,6 +25,33 @@ def function_body(source: str, signature: str, next_signature: str) -> str:
 
 
 class RuntimePowerPolicyTests(unittest.TestCase):
+    def test_usb_power_holds_max_frequency_until_usb_has_stopped(self):
+        startup_lock = STARTUP.index("app_power_init(external_power_present)")
+        workers_start = STARTUP.index("ret = app_tasks_start();")
+        console = function_body(
+            WORKERS,
+            "void app_console_worker_task(void *context)",
+            "void app_workers_run_fatal_fallback(",
+        )
+        runtime_acquire = console.index("app_power_set_usb_power_present(true)")
+        runtime_usb = console.index("usb_device_update_vbus()")
+        runtime_release = console.index("app_power_set_usb_power_present(false)")
+        prepare = function_body(
+            POWER,
+            "esp_err_t app_power_prepare_safe_stop(void)",
+            "esp_err_t app_power_safe_stop_interaction_begin(void)",
+        )
+
+        self.assertLess(startup_lock, workers_start)
+        self.assertLess(runtime_acquire, runtime_usb)
+        self.assertLess(runtime_usb, runtime_release)
+        self.assertIn("if (lifecycle_ret == ESP_OK && !vbus_present)", console)
+        self.assertIn("esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, \"usb_vbus\"", POWER)
+        self.assertLess(
+            prepare.index("app_power_set_usb_power_present(false)"),
+            prepare.index("app_power_enter_safe_stop()"),
+        )
+
     def test_imu_interrupt_read_only_buffers_sample(self):
         imu_read = function_body(
             WORKERS,
@@ -143,7 +171,7 @@ class RuntimePowerPolicyTests(unittest.TestCase):
     def test_sensor_bus_uses_xtal_clock_source(self):
         self.assertIn(".clk_source = I2C_CLK_SRC_XTAL", SENSOR_BUS)
 
-    def test_sensor_bus_is_created_by_core1_sensor_task(self):
+    def test_sensor_bus_is_created_by_sensor_task_on_product_core(self):
         initialization = function_body(
             WORKERS,
             "static bool sensor_try_initialize_devices(",
@@ -159,9 +187,9 @@ class RuntimePowerPolicyTests(unittest.TestCase):
             initialization.index("sensor_bus_init();"),
             initialization.index("sensor_try_initialize_imu("),
         )
-        self.assertIn(
-            "#define HIGH_RATE_TASK_CORE ((BaseType_t) 1)", TASKS
-        )
+        self.assertIn("CONFIG_FREERTOS_UNICORE=y", DEFAULTS)
+        self.assertIn("#define HIGH_RATE_TASK_CORE ((BaseType_t) 0)", TASKS)
+        self.assertIn("#define HIGH_RATE_TASK_CORE ((BaseType_t) 1)", TASKS)
         self.assertIn("HIGH_RATE_TASK_CORE", sensor_descriptor)
 
     def test_scheduler_uses_only_data_ready_events_for_sensor_reads(self):

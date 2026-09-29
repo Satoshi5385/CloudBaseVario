@@ -128,6 +128,8 @@ class PowerOnHoldPolicyTests(unittest.TestCase):
 
         self.assertIn("STARTUP_PREP_TASK_STACK_BYTES UINT32_C(4096)", MAIN_SOURCE)
         self.assertIn("STARTUP_PREP_TASK_PRIORITY ((UBaseType_t) 5U)", MAIN_SOURCE)
+        self.assertIn("CONFIG_FREERTOS_UNICORE", MAIN_SOURCE)
+        self.assertIn("STARTUP_PREP_TASK_CORE ((BaseType_t) 0)", MAIN_SOURCE)
         self.assertIn("STARTUP_PREP_TASK_CORE ((BaseType_t) 1)", MAIN_SOURCE)
         self.assertIn('startup_preparation_task, "startup_prep"', preparation)
         self.assertLess(
@@ -140,11 +142,9 @@ class PowerOnHoldPolicyTests(unittest.TestCase):
     def test_confirmation_sound_precedes_slow_peripheral_startup(self) -> None:
         sound = MAIN_SOURCE.index("app_tasks_play_startup_sound(")
         storage = MAIN_SOURCE.index("usb_device_storage_init(")
-        usb = MAIN_SOURCE.index("usb_device_start();")
         workers = MAIN_SOURCE.index("ret = app_tasks_start();")
 
         self.assertLess(sound, storage)
-        self.assertLess(sound, usb)
         self.assertLess(sound, workers)
         self.assertIn(
             "switch_preferences.volume_level", MAIN_SOURCE[sound : sound + 160]

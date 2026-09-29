@@ -21,12 +21,13 @@
 #endif
 
 #define APP_POWER_MAX_FREQUENCY_MHZ 80
-#define APP_POWER_MIN_FREQUENCY_MHZ 40
+#define APP_POWER_MIN_FREQUENCY_MHZ 20
 #define HERTZ_PER_MHZ UINT32_C(1000000)
 
 static const char *TAG = "app_power";
 static portMUX_TYPE state_lock = portMUX_INITIALIZER_UNLOCKED;
 static esp_pm_lock_handle_t sensor_cpu_lock = NULL;
+static esp_pm_lock_handle_t usb_cpu_lock = NULL;
 static esp_pm_lock_handle_t no_light_sleep_lock = NULL;
 static uint32_t last_observed_frequency_mhz = 0U;
 static uint32_t observed_frequency_switch_count = 0U;
@@ -36,6 +37,7 @@ static uint32_t light_sleep_entry_count = 0U;
 static bool configured = false;
 static bool fixed_frequency_fallback = false;
 static bool sensor_cpu_lock_held = false;
+static bool usb_cpu_lock_held = false;
 static bool light_sleep_lock_held = false;
 
 static uint32_t read_cpu_frequency_mhz(void) {
@@ -82,16 +84,28 @@ static void release_created_locks(void) {
         (void) esp_pm_lock_delete(sensor_cpu_lock);
         sensor_cpu_lock = NULL;
     }
+    if (usb_cpu_lock != NULL) {
+        if (usb_cpu_lock_held) {
+            (void) esp_pm_lock_release(usb_cpu_lock);
+            usb_cpu_lock_held = false;
+        }
+        (void) esp_pm_lock_delete(usb_cpu_lock);
+        usb_cpu_lock = NULL;
+    }
 }
 
-static void enter_fixed_frequency_fallback(void) {
+static void enter_fixed_frequency_fallback(bool release_locks) {
     const esp_pm_config_t fallback_config = {
         .max_freq_mhz = APP_POWER_MAX_FREQUENCY_MHZ,
         .min_freq_mhz = APP_POWER_MAX_FREQUENCY_MHZ,
         .light_sleep_enable = false,
     };
 
-    release_created_locks();
+    /* A runtime failure can coincide with sensor work. Do not delete a lock
+     * that another task may currently hold. */
+    if (release_locks) {
+        release_created_locks();
+    }
     if (esp_pm_configure(&fallback_config) != ESP_OK) {
         ESP_LOGE(TAG, "failed to configure the 80 MHz PM fallback");
     }
@@ -99,8 +113,11 @@ static void enter_fixed_frequency_fallback(void) {
     portENTER_CRITICAL(&state_lock);
     configured = true;
     fixed_frequency_fallback = true;
-    sensor_cpu_lock_held = false;
-    light_sleep_lock_held = false;
+    if (release_locks) {
+        sensor_cpu_lock_held = false;
+        usb_cpu_lock_held = false;
+        light_sleep_lock_held = false;
+    }
     portEXIT_CRITICAL(&state_lock);
     observe_cpu_frequency();
 }
@@ -123,7 +140,7 @@ static esp_pm_sleep_cbs_register_config_t sleep_callbacks = {
 };
 #endif
 
-esp_err_t app_power_init(void) {
+esp_err_t app_power_init(bool usb_power_present) {
     const esp_pm_config_t power_config = {
         .max_freq_mhz = APP_POWER_MAX_FREQUENCY_MHZ,
         .min_freq_mhz = APP_POWER_MIN_FREQUENCY_MHZ,
@@ -142,34 +159,53 @@ esp_err_t app_power_init(void) {
     ret = esp_pm_configure(&power_config);
     if (ret != ESP_OK) {
         record_lock_error();
-        enter_fixed_frequency_fallback();
+        enter_fixed_frequency_fallback(true);
         return ret;
     }
 
     ret = esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "sensor", &sensor_cpu_lock);
     if (ret != ESP_OK) {
         record_lock_error();
-        enter_fixed_frequency_fallback();
+        enter_fixed_frequency_fallback(true);
+        return ret;
+    }
+
+    ret = esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "usb_vbus", &usb_cpu_lock);
+    if (ret != ESP_OK) {
+        record_lock_error();
+        enter_fixed_frequency_fallback(true);
         return ret;
     }
 
     ret = esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "normal_run", &no_light_sleep_lock);
     if (ret != ESP_OK) {
         record_lock_error();
-        enter_fixed_frequency_fallback();
+        enter_fixed_frequency_fallback(true);
         return ret;
     }
 
     ret = esp_pm_lock_acquire(no_light_sleep_lock);
     if (ret != ESP_OK) {
         record_lock_error();
-        enter_fixed_frequency_fallback();
+        enter_fixed_frequency_fallback(true);
         return ret;
+    }
+    portENTER_CRITICAL(&state_lock);
+    light_sleep_lock_held = true;
+    portEXIT_CRITICAL(&state_lock);
+
+    if (usb_power_present) {
+        ret = esp_pm_lock_acquire(usb_cpu_lock);
+        if (ret != ESP_OK) {
+            record_lock_error();
+            enter_fixed_frequency_fallback(true);
+            return ret;
+        }
+        usb_cpu_lock_held = true;
     }
 
     portENTER_CRITICAL(&state_lock);
     configured = true;
-    light_sleep_lock_held = true;
     portEXIT_CRITICAL(&state_lock);
 
 #if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
@@ -183,6 +219,43 @@ esp_err_t app_power_init(void) {
     observe_cpu_frequency();
     ESP_LOGI(TAG, "DFS configured: max=%d MHz min=%d MHz, normal light sleep blocked",
              APP_POWER_MAX_FREQUENCY_MHZ, APP_POWER_MIN_FREQUENCY_MHZ);
+    return ESP_OK;
+}
+
+esp_err_t app_power_set_usb_power_present(bool present) {
+    bool held;
+    esp_err_t ret;
+
+    portENTER_CRITICAL(&state_lock);
+    if (!configured) {
+        portEXIT_CRITICAL(&state_lock);
+        record_lock_error();
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (fixed_frequency_fallback) {
+        portEXIT_CRITICAL(&state_lock);
+        return ESP_OK;
+    }
+    held = usb_cpu_lock_held;
+    portEXIT_CRITICAL(&state_lock);
+    if (held == present) {
+        return ESP_OK;
+    }
+
+    if (present) {
+        ret = esp_pm_lock_acquire(usb_cpu_lock);
+    } else {
+        ret = esp_pm_lock_release(usb_cpu_lock);
+    }
+    if (ret != ESP_OK) {
+        record_lock_error();
+        enter_fixed_frequency_fallback(false);
+        return ret;
+    }
+    portENTER_CRITICAL(&state_lock);
+    usb_cpu_lock_held = present;
+    portEXIT_CRITICAL(&state_lock);
+    observe_cpu_frequency();
     return ESP_OK;
 }
 
@@ -268,7 +341,7 @@ esp_err_t app_power_enter_safe_stop(void) {
         portEXIT_CRITICAL(&state_lock);
         return ESP_ERR_NOT_SUPPORTED;
     }
-    if (sensor_cpu_lock_held || !light_sleep_lock_held) {
+    if (sensor_cpu_lock_held || usb_cpu_lock_held || !light_sleep_lock_held) {
         portEXIT_CRITICAL(&state_lock);
         record_lock_error();
         return ESP_ERR_INVALID_STATE;
@@ -278,6 +351,7 @@ esp_err_t app_power_enter_safe_stop(void) {
     ret = esp_pm_lock_release(no_light_sleep_lock);
     if (ret != ESP_OK) {
         record_lock_error();
+        enter_fixed_frequency_fallback(false);
         return ret;
     }
 
@@ -301,7 +375,7 @@ esp_err_t app_power_prepare_safe_stop(void) {
     sleep_blocked = light_sleep_lock_held;
     portEXIT_CRITICAL(&state_lock);
     if (!initialized) {
-        ret = app_power_init();
+        ret = app_power_init(false);
         if (ret != ESP_OK) {
             return ret;
         }
@@ -310,6 +384,10 @@ esp_err_t app_power_prepare_safe_stop(void) {
     }
     if (fallback) {
         return ESP_ERR_NOT_SUPPORTED;
+    }
+    ret = app_power_set_usb_power_present(false);
+    if (ret != ESP_OK) {
+        return ret;
     }
     if (!sleep_blocked) {
         return ESP_OK;
@@ -389,6 +467,7 @@ void app_power_get_diagnostics(app_power_diagnostics_t *diagnostics) {
     diagnostics->configured = configured;
     diagnostics->fixed_frequency_fallback = fixed_frequency_fallback;
     diagnostics->sensor_cpu_lock_held = sensor_cpu_lock_held;
+    diagnostics->usb_cpu_lock_held = usb_cpu_lock_held;
     diagnostics->light_sleep_lock_held = light_sleep_lock_held;
     portEXIT_CRITICAL(&state_lock);
 }

@@ -17,6 +17,21 @@ typedef struct {
     bool valid;
 } bmp581_sample_t;
 
+typedef struct {
+    esp_err_t error;
+    const char *stage;
+    esp_err_t first_error;
+    const char *first_stage;
+    uint8_t chip_id;
+    uint8_t interrupt_status;
+    uint8_t status;
+    uint32_t attempts;
+    uint32_t failed_attempts;
+} bmp581_init_diagnostics_t;
+
+/** Preserve the latest initialization result for CDC diagnostics after startup. */
+void bmp581_get_init_diagnostics(bmp581_init_diagnostics_t *diagnostics);
+
 /** Initialize the BMP581 and route its Data Ready interrupt to sensor_task. */
 esp_err_t bmp581_init(i2c_master_bus_handle_t bus_handle,
                       TaskHandle_t sensor_task);

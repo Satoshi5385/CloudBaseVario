@@ -14,15 +14,23 @@ typedef struct {
     bool configured;
     bool fixed_frequency_fallback;
     bool sensor_cpu_lock_held;
+    bool usb_cpu_lock_held;
     bool light_sleep_lock_held;
 } app_power_diagnostics_t;
 
 /**
- * @brief Configure 40/80 MHz DFS and keep automatic light sleep blocked while sensing.
- * @return ESP_OK when DFS and both application PM locks are available. On error, the module
+ * @brief Configure 20/80 MHz DFS with normal-operation light sleep blocked,
+ *        fixing the CPU at 80 MHz when USB VBUS is present.
+ * @return ESP_OK when DFS and the application PM locks are available. On error, the module
  *         attempts to fall back to 80 MHz with automatic light sleep disabled.
  */
-esp_err_t app_power_init(void);
+esp_err_t app_power_init(bool usb_power_present);
+
+/**
+ * @brief Hold 80 MHz while USB VBUS is present during normal operation.
+ * Call with false only after USB host I/O has drained and TinyUSB has stopped.
+ */
+esp_err_t app_power_set_usb_power_present(bool present);
 
 /**
  * @brief Request the configured maximum CPU frequency for one due IMU/BMP sample burst.

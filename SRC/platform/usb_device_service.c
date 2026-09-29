@@ -10,6 +10,7 @@
 #include "domain/board_info.h"
 #include "domain/firmware_metadata.h"
 #include "esp_app_desc.h"
+#include "esp_core_dump.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -26,6 +27,7 @@
 #include "platform/board.h"
 #include "platform/imu_calibration_storage.h"
 #include "platform/msc_file_sync.h"
+#include "platform/watchdog_service.h"
 #include "platform/firmware_auth.h"
 #include "tinyusb.h"
 #include "tinyusb_cdc_acm.h"
@@ -50,6 +52,8 @@
 #define MC_DATA_MAX_BYTES 2048U
 #define UPDATE_RESULT_MAX_BYTES 2048U
 #define INFO_FILENAME "INFO.TXT"
+#define CRASH_REPORT_FILENAME "CRASH.TXT"
+#define CRASH_DUMP_FILENAME "COREDUMP.BIN"
 #define SETTING_EDITOR_FILENAME "setting_editor.html"
 #define GENERATED_FILE_PATH_CAPACITY 32U
 #define GENERATED_FILE_IO_CHUNK_BYTES UINT32_C(4096)
@@ -94,6 +98,11 @@ static int64_t last_write_completed_us;
 static bool storage_mode_force_exit;
 static char serial_number[USB_SERIAL_NUMBER_LENGTH];
 static uint8_t generated_file_io_buffer[GENERATED_FILE_IO_CHUNK_BYTES];
+static esp_core_dump_summary_t crash_summary;
+static char crash_report[1024];
+static void export_crash_files(const char *base_path, BYTE pdrv,
+                               usb_storage_progress_cb_t progress_cb,
+                               void *progress_arg);
 static esp_err_t normal_eject_commit(tinyusb_msc_storage_handle_t handle,
                                       void *arg);
 static const char *usb_strings[] = {
@@ -123,6 +132,9 @@ static usb_device_diagnostics_t usb_diagnostics = {
 
 static const char recovery_readme[] =
     "CloudBaseVario PSRAM recovery volume\r\n"
+    "\r\n"
+    "CRASH.TXT reports the last saved crash. If present, copy\r\n"
+    "COREDUMP.BIN with the matching firmware ELF for analysis.\r\n"
     "\r\n"
     "Copy the signed UPDATE.BIN to this drive, then use the operating\r\n"
     "system's safe-eject action. Keep USB connected until the device\r\n"
@@ -439,7 +451,8 @@ static esp_err_t write_recovery_init_failure_status(esp_err_t error) {
     return ESP_OK;
 }
 
-static esp_err_t seed_recovery_volume(void) {
+static esp_err_t seed_recovery_volume(usb_storage_progress_cb_t progress_cb,
+                                      void *progress_arg) {
     const esp_app_desc_t *app = esp_app_get_description();
     firmware_metadata_t metadata = {0};
     tinyusb_msc_psram_diagnostics_t psram = {0};
@@ -477,6 +490,10 @@ static esp_err_t seed_recovery_volume(void) {
     if (ret == ESP_OK) {
         ret = write_recovery_text_file(RECOVERY_README_FILENAME,
                                        recovery_readme);
+    }
+    if (ret == ESP_OK) {
+        export_crash_files(RECOVERY_MOUNT_PATH, psram.drive_number,
+                           progress_cb, progress_arg);
     }
     return ret;
 }
@@ -657,6 +674,197 @@ static esp_err_t write_read_only_file(const char *base_path, BYTE pdrv,
         return ESP_FAIL;
     }
     return ESP_OK;
+}
+
+const char *usb_device_crash_dump_state_name(usb_crash_dump_state_t state) {
+    switch (state) {
+        case USB_CRASH_DUMP_NONE: return "NONE";
+        case USB_CRASH_DUMP_VALID: return "VALID";
+        case USB_CRASH_DUMP_CORRUPT: return "CORRUPT";
+        case USB_CRASH_DUMP_READ_ERROR: return "READ_ERROR";
+        case USB_CRASH_DUMP_COPY_ERROR: return "COPY_ERROR";
+        case USB_CRASH_DUMP_NOT_CHECKED:
+        default: return "NOT_CHECKED";
+    }
+}
+
+static esp_err_t copy_crash_dump(const char *base_path, BYTE pdrv,
+                                 size_t address, size_t size,
+                                 usb_storage_progress_cb_t progress_cb,
+                                 void *progress_arg) {
+    const esp_partition_t *partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, NULL);
+    char vfs_path[GENERATED_FILE_PATH_CAPACITY];
+    char fat_path[GENERATED_FILE_PATH_CAPACITY];
+    FILE *file;
+    esp_err_t result = ESP_OK;
+    size_t offset = 0U;
+    int length;
+
+    if (partition == NULL || address != partition->address || size == 0U ||
+        size > partition->size || pdrv > 9U) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    length = snprintf(vfs_path, sizeof(vfs_path), "%s/%s", base_path,
+                      CRASH_DUMP_FILENAME);
+    if (length <= 0 || (size_t) length >= sizeof(vfs_path)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    length = snprintf(fat_path, sizeof(fat_path), "%u:/%s",
+                      (unsigned int) pdrv, CRASH_DUMP_FILENAME);
+    if (length <= 0 || (size_t) length >= sizeof(fat_path)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    file = fopen(vfs_path, "wb");
+    if (file == NULL) {
+        return ESP_FAIL;
+    }
+    while (offset < size) {
+        size_t chunk = size - offset;
+
+        if (chunk > sizeof(generated_file_io_buffer)) {
+            chunk = sizeof(generated_file_io_buffer);
+        }
+        report_storage_progress(progress_cb, progress_arg);
+        result = esp_partition_read(partition, offset,
+                                    generated_file_io_buffer, chunk);
+        if (result != ESP_OK ||
+            fwrite(generated_file_io_buffer, 1U, chunk, file) != chunk) {
+            if (result == ESP_OK) {
+                result = ESP_FAIL;
+            }
+            break;
+        }
+        offset += chunk;
+        report_storage_progress(progress_cb, progress_arg);
+    }
+    if (result == ESP_OK && (fflush(file) != 0 || fsync(fileno(file)) != 0)) {
+        result = ESP_FAIL;
+    }
+    if (fclose(file) != 0) {
+        result = ESP_FAIL;
+    }
+    if (result == ESP_OK && f_chmod(fat_path, AM_RDO, AM_RDO) != FR_OK) {
+        result = ESP_FAIL;
+    }
+    if (result != ESP_OK) {
+        (void) unlink(vfs_path);
+    }
+    report_storage_progress(progress_cb, progress_arg);
+    return result;
+}
+
+static void export_crash_files(const char *base_path, BYTE pdrv,
+                               usb_storage_progress_cb_t progress_cb,
+                               void *progress_arg) {
+    watchdog_diagnostics_t watchdog = {0};
+    usb_crash_dump_state_t state;
+    esp_err_t check_error = esp_core_dump_image_check();
+    esp_err_t copy_error = ESP_ERR_NOT_FOUND;
+    esp_err_t report_error = ESP_OK;
+    esp_err_t reason_error = ESP_ERR_NOT_FOUND;
+    esp_err_t summary_error = ESP_ERR_NOT_FOUND;
+    size_t address = 0U;
+    size_t size = 0U;
+    char panic_reason[192] = "-";
+    const char *task = "-";
+    const char *elf_sha = "-";
+    uint32_t pc = 0U;
+    int length;
+
+    watchdog_service_get_diagnostics(&watchdog);
+    if (check_error == ESP_OK) {
+        check_error = esp_core_dump_image_get(&address, &size);
+        if (check_error == ESP_OK) {
+            memset(&crash_summary, 0, sizeof(crash_summary));
+            reason_error = esp_core_dump_get_panic_reason(
+                panic_reason, sizeof(panic_reason));
+            summary_error = esp_core_dump_get_summary(&crash_summary);
+            if (summary_error == ESP_OK) {
+                task = crash_summary.exc_task;
+                pc = crash_summary.exc_pc;
+                elf_sha = (const char *) crash_summary.app_elf_sha256;
+            }
+            copy_error = copy_crash_dump(base_path, pdrv, address, size,
+                                         progress_cb, progress_arg);
+            if (copy_error == ESP_OK) {
+                state = USB_CRASH_DUMP_VALID;
+            } else {
+                state = USB_CRASH_DUMP_COPY_ERROR;
+            }
+        } else {
+            state = USB_CRASH_DUMP_READ_ERROR;
+        }
+    } else if (check_error == ESP_ERR_NOT_FOUND) {
+        state = USB_CRASH_DUMP_NONE;
+    } else if (check_error == ESP_ERR_INVALID_CRC ||
+               check_error == ESP_ERR_INVALID_SIZE) {
+        state = USB_CRASH_DUMP_CORRUPT;
+    } else {
+        state = USB_CRASH_DUMP_READ_ERROR;
+    }
+    if (reason_error != ESP_OK) {
+        panic_reason[0] = '-';
+        panic_reason[1] = '\0';
+    }
+    length = snprintf(
+        crash_report, sizeof(crash_report),
+        "Core dump state: %s\r\n"
+        "Core dump bytes: %u\r\n"
+        "Core dump check: %s (%d)\r\n"
+        "Core dump copy: %s (%d)\r\n"
+        "Panic reason: %.180s\r\n"
+        "Crashed task: %.15s\r\n"
+        "Crashed PC: 0x%08" PRIx32 "\r\n"
+        "Crash app ELF SHA256 prefix: %.*s\r\n"
+        "Summary error: %s (%d)\r\n"
+        "This boot reset: %s\r\n"
+        "This boot previous stage: %s\r\n"
+        "This boot suspected actor: %s\r\n"
+        "This boot RTC record valid: %d\r\n"
+        "This boot watchdog recoveries: %" PRIu32 "\r\n"
+        "This boot reset information may not describe the retained core dump.\r\n",
+        usb_device_crash_dump_state_name(state), (unsigned int) size,
+        esp_err_to_name(check_error), (int) check_error,
+        esp_err_to_name(copy_error), (int) copy_error,
+        panic_reason, task, pc, CONFIG_APP_RETRIEVE_LEN_ELF_SHA, elf_sha,
+        esp_err_to_name(summary_error), (int) summary_error,
+        watchdog_reset_kind_name(watchdog.reset_kind),
+        watchdog_stage_name(watchdog.previous_stage),
+        watchdog_actor_name(watchdog.suspected_actor),
+        watchdog.recovery_record_valid, watchdog.watchdog_reset_count);
+    if (length <= 0 || (size_t) length >= sizeof(crash_report)) {
+        report_error = ESP_ERR_INVALID_SIZE;
+    } else {
+        report_error = write_read_only_file(
+            base_path, pdrv, CRASH_REPORT_FILENAME,
+            (const uint8_t *) crash_report, (size_t) length,
+            progress_cb, progress_arg);
+    }
+    if (report_error != ESP_OK) {
+        char path[GENERATED_FILE_PATH_CAPACITY];
+
+        length = snprintf(path, sizeof(path), "%s/%s", base_path,
+                          CRASH_REPORT_FILENAME);
+        if (length > 0 && (size_t) length < sizeof(path)) {
+            (void) unlink(path);
+        }
+    }
+    portENTER_CRITICAL(&state_lock);
+    usb_diagnostics.crash_dump_state = state;
+    usb_diagnostics.crash_dump_size_bytes = (uint32_t) size;
+    usb_diagnostics.crash_check_error = check_error;
+    usb_diagnostics.crash_copy_error = copy_error;
+    usb_diagnostics.crash_report_error = report_error;
+    portEXIT_CRITICAL(&state_lock);
+    if (state == USB_CRASH_DUMP_READ_ERROR ||
+        state == USB_CRASH_DUMP_CORRUPT ||
+        state == USB_CRASH_DUMP_COPY_ERROR || report_error != ESP_OK) {
+        ESP_LOGW(TAG, "crash export state=%s check=%s copy=%s report=%s",
+                 usb_device_crash_dump_state_name(state),
+                 esp_err_to_name(check_error), esp_err_to_name(copy_error),
+                 esp_err_to_name(report_error));
+    }
 }
 
 static esp_err_t write_info_file(const char *base_path, BYTE pdrv,
@@ -1114,6 +1322,8 @@ static esp_err_t create_msc_storage(
     if (ret != ESP_OK) {
         goto fail;
     }
+    export_crash_files(NORMAL_MOUNT_PATH, psram.drive_number,
+                       progress_cb, progress_arg);
     normal_storage_active = true;
     portENTER_CRITICAL(&state_lock);
     usb_diagnostics.normal_psram_ready = true;
@@ -1301,7 +1511,7 @@ esp_err_t usb_device_recovery_storage_init(
         goto fail;
     }
     report_storage_progress(progress_cb, progress_arg);
-    ret = seed_recovery_volume();
+    ret = seed_recovery_volume(progress_cb, progress_arg);
     if (ret != ESP_OK) {
         goto fail;
     }
@@ -1431,7 +1641,8 @@ static esp_err_t start_usb_device(bool recovery_mode) {
         TINYUSB_DEFAULT_CONFIG(tinyusb_device_event, NULL);
     tinyusb_config.phy.self_powered = true;
     tinyusb_config.phy.vbus_monitor_io = PIN_PWR_EXT;
-    tinyusb_config.task = TINYUSB_TASK_CUSTOM(4096, 6, 0);
+    /* MSC eject commits files on the TinyUSB task stack. */
+    tinyusb_config.task = TINYUSB_TASK_CUSTOM(8192, 6, 0);
     tinyusb_config.descriptor.device = &usb_device_descriptor;
     tinyusb_config.descriptor.string = usb_strings;
     tinyusb_config.descriptor.string_count =

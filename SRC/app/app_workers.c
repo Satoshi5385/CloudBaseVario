@@ -85,6 +85,7 @@
 #define IMU_STALE_TIMEOUT_US INT64_C(100000)
 #define SENSOR_IDLE_WAKE_US INT64_C(100000)
 #define SENSOR_RETRY_INTERVAL_US ((int64_t) CONFIG_CBV_SENSOR_RETRY_INTERVAL_MS * INT64_C(1000))
+#define SENSOR_STARTUP_RETRY_COUNT UINT32_C(2)
 #define SENSOR_CONSECUTIVE_ERROR_LIMIT UINT32_C(10)
 #define IMU_CALIBRATION_SAVE_RETRY_US INT64_C(2000000)
 
@@ -136,6 +137,7 @@ static const char *TAG = "app_tasks";
 
 /* Application task handles are retained for diagnostics and future shutdown work. */
 static uint32_t serial_monitor_drop_count = 0U;
+static uint32_t bmp_startup_retry_count = 0U;
 static imu_sample_buffer_t sensor_imu_sample_buffer;
 static void sensor_sync_imu_buffer_diagnostics(sensor_task_state_t *state);
 static app_config_profiles_t system_profile_snapshot;
@@ -1719,11 +1721,28 @@ void app_sensor_worker_task(void *context) {
     sensor_sync_imu_buffer_diagnostics(&state);
     imu_fusion_reset(&state.imu_fusion);
     imu_motion_reset(&state.imu_motion);
+    __atomic_store_n(&bmp_startup_retry_count, 0U, __ATOMIC_RELAXED);
     state.publication_pending = true;
     {
         bool work_changed =
             sensor_execute_work(&state, state.next_bmp_retry_us);
 
+        state.publication_pending =
+            state.publication_pending || work_changed;
+    }
+    for (uint32_t retry = 0U;
+         retry < SENSOR_STARTUP_RETRY_COUNT && !state.bmp_ready &&
+         !app_stop_requested() && !app_fatal_state();
+         retry++) {
+        ESP_LOGW(TAG, "BMP581 startup retry %" PRIu32 "/%" PRIu32,
+                 retry + 1U, SENSOR_STARTUP_RETRY_COUNT);
+        feed_critical_watchdog(WATCHDOG_ACTOR_SENSOR,
+                               watchdog_registered);
+        vTaskDelay(pdMS_TO_TICKS(CONFIG_CBV_SENSOR_RETRY_INTERVAL_MS));
+        __atomic_store_n(&bmp_startup_retry_count, retry + 1U,
+                         __ATOMIC_RELAXED);
+        bool work_changed =
+            sensor_execute_work(&state, esp_timer_get_time());
         state.publication_pending =
             state.publication_pending || work_changed;
     }
@@ -2994,6 +3013,7 @@ static void console_print_board_info(void) {
 
 static void console_diag_status(void) {
     vario_result_t vario = {0};
+    bmp581_init_diagnostics_t bmp_init = {0};
     imu_diagnostics_t imu = {0};
     system_snapshot_t system = {0};
     usb_device_diagnostics_t usb = {0};
@@ -3003,6 +3023,8 @@ static void console_diag_status(void) {
     app_power_diagnostics_t power = {0};
     switch_preferences_diagnostics_t switch_diagnostics = {0};
     watchdog_diagnostics_t watchdog = {0};
+    const char *bmp_stage = "-";
+    const char *bmp_first_stage = "-";
     int64_t now_us = esp_timer_get_time();
     int64_t gps_age_ms = -1;
     const char *config_key = usb.config.key;
@@ -3011,6 +3033,13 @@ static void console_diag_status(void) {
     const char *update_hash = update.image_hash;
     const char *update_fingerprint = update.image_fingerprint;
 
+    bmp581_get_init_diagnostics(&bmp_init);
+    if (bmp_init.stage != NULL) {
+        bmp_stage = bmp_init.stage;
+    }
+    if (bmp_init.first_stage != NULL) {
+        bmp_first_stage = bmp_init.first_stage;
+    }
     console_print_board_info();
 
     (void) app_resources_copy_vario(&vario);
@@ -3071,6 +3100,18 @@ static void console_diag_status(void) {
         (double) vario.kalman_accel_r_m2_s4,
         vario.i2c_error_count,
         vario.bmp_period_overrun_count, vario.missed_imu_sample_count);
+    console_writef(
+        "BMP_INIT attempts=%" PRIu32 " failed=%" PRIu32
+        " startup_retries=%" PRIu32 " error=%s(%d) stage=%s "
+        "first_error=%s(%d) first_stage=%s "
+        "chip_id=0x%02x int_status=0x%02x status=0x%02x\r\n",
+        bmp_init.attempts, bmp_init.failed_attempts,
+        __atomic_load_n(&bmp_startup_retry_count, __ATOMIC_RELAXED),
+        esp_err_to_name(bmp_init.error),
+        (int) bmp_init.error, bmp_stage,
+        esp_err_to_name(bmp_init.first_error), (int) bmp_init.first_error,
+        bmp_first_stage,
+        bmp_init.chip_id, bmp_init.interrupt_status, bmp_init.status);
     console_writef(
         "IMU enabled=%d online=%d configured=%d calibrated=%d "
         "accel_calibrated=%d accel_persisted=%d accel_save_pending=%d "
@@ -3275,6 +3316,14 @@ static void console_diag_status(void) {
         watchdog.registration_failure_count,
         watchdog.feed_failure_count, watchdog.recovery_record_valid);
     console_writef(
+        "CRASH state=%s bytes=%" PRIu32 " check=%s(%d) copy=%s(%d)"
+        " report=%s(%d)\r\n",
+        usb_device_crash_dump_state_name(usb.crash_dump_state),
+        usb.crash_dump_size_bytes,
+        esp_err_to_name(usb.crash_check_error), (int) usb.crash_check_error,
+        esp_err_to_name(usb.crash_copy_error), (int) usb.crash_copy_error,
+        esp_err_to_name(usb.crash_report_error), (int) usb.crash_report_error);
+    console_writef(
         "GPS installed=%d identified=%d communicating=%d fix=%d"
         " speed_valid=%d speed_kmh=%.2f motion_speed_used=%d"
         " age_ms=%" PRId64
@@ -3314,14 +3363,16 @@ static void console_diag_status(void) {
         ble.stream_resync_count, ble.last_notify_success_us,
         ble.last_notify_error);
     console_writef(
-        "POWER cpu=%" PRIu32 "MHz sensor_lock=%d sleep_lock=%d "
+        "POWER cpu=%" PRIu32 "MHz sensor_lock=%d usb_lock=%d sleep_lock=%d fixed=%d "
         "sleep_count=%" PRIu32 " freq_changes=%" PRIu32
         " lock_errors=%" PRIu32 "\r\n",
         power.current_cpu_frequency_mhz, power.sensor_cpu_lock_held,
-        power.light_sleep_lock_held, power.light_sleep_entry_count,
+        power.usb_cpu_lock_held, power.light_sleep_lock_held,
+        power.fixed_frequency_fallback,
+        power.light_sleep_entry_count,
         power.observed_frequency_switch_count, power.lock_error_count);
     console_writef(
-        "STACK words sensor=%u audio=%u system=%u console=%u ble=%u gps=%u\r\n",
+        "STACK bytes sensor=%u audio=%u system=%u console=%u ble=%u gps=%u\r\n",
         (unsigned int) worker_stack_watermark(APP_TASK_WORKER_SENSOR),
         (unsigned int) worker_stack_watermark(APP_TASK_WORKER_AUDIO),
         (unsigned int) worker_stack_watermark(APP_TASK_WORKER_SYSTEM),
@@ -3618,9 +3669,27 @@ void app_console_worker_task(void *context) {
             vbus_candidate_present = vbus_present;
             vbus_candidate_since_us = now_us;
             poll_ms = USB_VBUS_STABLE_MS;
+        } else if (vbus_present &&
+                   (event_group == NULL ||
+                    (xEventGroupGetBits(event_group) &
+                     APP_EVENT_BMP581_STARTUP_COMPLETE) == 0U)) {
+            /* The console task can start while BMP581 is still settling. */
+            poll_ms = USB_VBUS_STABLE_MS;
         } else if (now_us - vbus_candidate_since_us >=
                    (int64_t) USB_VBUS_STABLE_MS * INT64_C(1000)) {
-            esp_err_t lifecycle_ret = usb_device_update_vbus();
+            esp_err_t lifecycle_ret = ESP_OK;
+
+            if (vbus_present) {
+                /* Hold 80 MHz before starting or exposing the USB device. */
+                lifecycle_ret = app_power_set_usb_power_present(true);
+            }
+            if (lifecycle_ret == ESP_OK) {
+                lifecycle_ret = usb_device_update_vbus();
+            }
+            if (lifecycle_ret == ESP_OK && !vbus_present) {
+                /* Keep 80 MHz until accepted MSC writes and USB stop finish. */
+                lifecycle_ret = app_power_set_usb_power_present(false);
+            }
 
             if (lifecycle_ret == ESP_OK) {
                 previous_usb_lifecycle_error = ESP_OK;

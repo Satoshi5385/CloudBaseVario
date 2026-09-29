@@ -116,19 +116,36 @@ build_firmware() {
 }
 
 verify_configuration() {
-    section "Verify effective watchdog and Bluetooth configuration"
+    section "Verify effective CPU, power, watchdog and Bluetooth configuration"
+    grep -Fx '#define CONFIG_FREERTOS_UNICORE 1' "${build_dir}/config/sdkconfig.h"
+    grep -Fx '#define CONFIG_FREERTOS_NUMBER_OF_CORES 1' "${build_dir}/config/sdkconfig.h"
+    grep -Fx '#define CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ 80' "${build_dir}/config/sdkconfig.h"
+    grep -Fx '#define CONFIG_PM_ENABLE 1' "${build_dir}/config/sdkconfig.h"
+    grep -Fx '#define CONFIG_FREERTOS_USE_TICKLESS_IDLE 1' "${build_dir}/config/sdkconfig.h"
     grep -Fx '#define CONFIG_BOOTLOADER_WDT_TIME_MS 9000' "${build_dir}/config/sdkconfig.h"
     grep -Fx '#define CONFIG_ESP_INT_WDT_TIMEOUT_MS 300' "${build_dir}/config/sdkconfig.h"
-    grep -Fx '#define CONFIG_ESP_INT_WDT_CHECK_CPU1 1' "${build_dir}/config/sdkconfig.h"
     grep -Fx '#define CONFIG_ESP_TASK_WDT_PANIC 1' "${build_dir}/config/sdkconfig.h"
     grep -Fx '#define CONFIG_ESP_TASK_WDT_TIMEOUT_S 5' "${build_dir}/config/sdkconfig.h"
     grep -Fx '#define CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 1' "${build_dir}/config/sdkconfig.h"
-    grep -Fx '#define CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1 1' "${build_dir}/config/sdkconfig.h"
+    if grep -Eq '^#define CONFIG_(ESP_INT_WDT_CHECK_CPU1|ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1) 1$' "${build_dir}/config/sdkconfig.h"; then
+        printf 'CPU1 watchdog must be disabled in the product build\n' >&2
+        return 1
+    fi
     grep -Fx '#define CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT 1' "${build_dir}/config/sdkconfig.h"
-    grep -Fx '#define CONFIG_ESP_COREDUMP_ENABLE_TO_NONE 1' "${build_dir}/config/sdkconfig.h"
+    grep -Fx '#define CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH 1' "${build_dir}/config/sdkconfig.h"
+    grep -Fx '#define CONFIG_ESP_COREDUMP_MAX_TASKS_NUM 16' "${build_dir}/config/sdkconfig.h"
+    grep -Fx '#define CONFIG_ESP_COREDUMP_STACK_SIZE 2048' "${build_dir}/config/sdkconfig.h"
+    if grep -Eq '^#define CONFIG_ESP_COREDUMP_(FLASH_NO_OVERWRITE|CAPTURE_DRAM) 1$' "${build_dir}/config/sdkconfig.h"; then
+        printf 'Core Dump must overwrite the previous image without DRAM capture\n' >&2
+        return 1
+    fi
+    python "${IDF_PATH}/components/partition_table/gen_esp32part.py" \
+        "${build_dir}/partition_table/partition-table.bin" | \
+        grep -Fx 'coredump,data,coredump,0xf30000,256K,'
     grep -Fx '#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 1' "${build_dir}/config/sdkconfig.h"
     grep -Fx '#define CONFIG_BT_NIMBLE_MAX_CCCDS 3' "${build_dir}/config/sdkconfig.h"
     grep -Fx '#define CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU 247' "${build_dir}/config/sdkconfig.h"
+    grep -Fx '#define CONFIG_BT_NIMBLE_PINNED_TO_CORE 0' "${build_dir}/config/sdkconfig.h"
 }
 
 run_all() {

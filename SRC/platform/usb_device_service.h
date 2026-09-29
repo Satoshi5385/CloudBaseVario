@@ -15,6 +15,15 @@ typedef enum {
     USB_RECOVERY_MEDIUM_PSRAM,
 } usb_recovery_medium_t;
 
+typedef enum {
+    USB_CRASH_DUMP_NOT_CHECKED = 0,
+    USB_CRASH_DUMP_NONE,
+    USB_CRASH_DUMP_VALID,
+    USB_CRASH_DUMP_CORRUPT,
+    USB_CRASH_DUMP_READ_ERROR,
+    USB_CRASH_DUMP_COPY_ERROR,
+} usb_crash_dump_state_t;
+
 typedef struct {
     bool driver_ready;
     bool cdc_ready;
@@ -63,6 +72,11 @@ typedef struct {
     uint32_t psram_free_after_bytes;
     uint32_t psram_largest_after_bytes;
     esp_err_t psram_allocation_error;
+    usb_crash_dump_state_t crash_dump_state;
+    uint32_t crash_dump_size_bytes;
+    esp_err_t crash_check_error;
+    esp_err_t crash_copy_error;
+    esp_err_t crash_report_error;
     uint32_t psram_read_count;
     uint32_t psram_read_error_count;
     uint32_t psram_write_count;
@@ -70,6 +84,9 @@ typedef struct {
     uint64_t psram_read_bytes;
     uint64_t psram_written_bytes;
 } usb_device_diagnostics_t;
+
+/** Return the diagnostic label for the current Core Dump export state. */
+const char *usb_device_crash_dump_state_name(usb_crash_dump_state_t state);
 
 typedef bool (*usb_storage_mode_begin_cb_t)(uint32_t timeout_ms, void *arg);
 typedef void (*usb_storage_mode_end_cb_t)(void *arg);

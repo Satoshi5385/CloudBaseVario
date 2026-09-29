@@ -16,13 +16,16 @@ USB_POLICY_SOURCE = (ROOT / "SRC/domain/usb_storage_policy.c").read_text(
 
 
 class UsbStartupPolicyTests(unittest.TestCase):
-    def test_formal_cdc_starts_before_application_workers(self) -> None:
-        composite_start = MAIN_SOURCE.index("usb_result = usb_device_start();")
-        workers_start = MAIN_SOURCE.index("ret = app_tasks_start();")
+    def test_cdc_start_waits_for_sensor_initialization(self) -> None:
+        workers = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+        console = workers[workers.index("void app_console_worker_task(") :]
 
-        self.assertLess(composite_start, workers_start)
-        startup = MAIN_SOURCE[composite_start - 80 : composite_start + 100]
-        self.assertIn("if (external_power_present)", startup)
+        self.assertNotIn("usb_device_start();", MAIN_SOURCE)
+        self.assertLess(
+            console.index("APP_EVENT_BMP581_STARTUP_COMPLETE"),
+            console.index("usb_device_update_vbus()"),
+        )
+        self.assertIn("usb_device_update_vbus()", console)
 
     def test_msc_is_enabled_only_after_startup_waits(self) -> None:
         workers_start = MAIN_SOURCE.index("ret = app_tasks_start();")

@@ -28,24 +28,29 @@ class WatchdogPolicyTests(unittest.TestCase):
             "CONFIG_BOOTLOADER_WDT_TIME_MS=9000",
             "CONFIG_ESP_INT_WDT=y",
             "CONFIG_ESP_INT_WDT_TIMEOUT_MS=300",
-            "CONFIG_ESP_INT_WDT_CHECK_CPU1=y",
             "CONFIG_ESP_TASK_WDT_EN=y",
             "CONFIG_ESP_TASK_WDT_INIT=y",
             "CONFIG_ESP_TASK_WDT_PANIC=y",
             "CONFIG_ESP_TASK_WDT_TIMEOUT_S=5",
             "CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y",
-            "CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y",
             "CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144",
             "CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y",
             "CONFIG_ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS=0",
-            "CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y",
+            "CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y",
+            "CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=16",
+            "CONFIG_ESP_COREDUMP_STACK_SIZE=2048",
         ):
             self.assertIn(setting, DEFAULTS)
+        self.assertIn("CONFIG_FREERTOS_UNICORE=y", DEFAULTS)
+        self.assertNotIn("CONFIG_ESP_INT_WDT_CHECK_CPU1=y", DEFAULTS)
+        self.assertNotIn("CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y", DEFAULTS)
         self.assertIn(
             "# CONFIG_BOOTLOADER_WDT_DISABLE_IN_USER_CODE is not set",
             DEFAULTS,
         )
-        self.assertNotIn("CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y", DEFAULTS)
+        self.assertNotIn("CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y", DEFAULTS)
+        self.assertIn("# CONFIG_ESP_COREDUMP_FLASH_NO_OVERWRITE is not set", DEFAULTS)
+        self.assertIn("# CONFIG_ESP_COREDUMP_CAPTURE_DRAM is not set", DEFAULTS)
 
     def test_only_typed_watchdog_resets_are_auto_recovery_candidates(self) -> None:
         eligible = POLICY[
@@ -141,7 +146,7 @@ class WatchdogPolicyTests(unittest.TestCase):
     def test_diag_and_build_contract_cover_effective_configuration(self) -> None:
         self.assertIn('"WATCHDOG reset=%s action=%s', WORKERS)
         self.assertIn("CONFIG_ESP_TASK_WDT_PANIC 1", WORKFLOW)
-        self.assertIn("CONFIG_ESP_COREDUMP_ENABLE_TO_NONE 1", WORKFLOW)
+        self.assertIn("CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH 1", WORKFLOW)
         self.assertIn("test_watchdog_recovery_policy", WORKFLOW)
 
 
