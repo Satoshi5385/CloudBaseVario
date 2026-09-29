@@ -3,8 +3,8 @@ CONFIG_IDF_TARGET="esp32s3"
 
 # Minimize active CPU time for the product firmware.
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
-# Keep FAT and PSA authentication startup calls clear of the main-task limit.
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+# Keep the nested FAT mirroring and verification path clear of the main-task limit.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
 
 # 16 MB Quad SPI flash and 8 MB Octal PSRAM.
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y

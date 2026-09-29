@@ -602,7 +602,7 @@ SW3単独の起動操作では設定FATをformatせず、`switch_pref/state`も�
 | `tinyusb_msc_io` | affinityなし（core0で実行） | 5 | 4096 byte | MSC WRITEの実媒体I/O、sensor/audio休止、非同期完了通知。MSC storage生成中はVBUSによらず存続 |
 | `startup_prep` | core0固定 | 5 | 4096 byte | ブザーLEDC初期化、NVS初期化、スイッチ設定読込み。起動時に一度だけ生成して完了後に自己削除 |
 | `ota_confirm` | core0固定 | 2 | 8192 byte | PENDING_VERIFY imageの10秒確認、valid化、状態ファイル更新。該当bootだけで生成して自己削除 |
-| `main` | core0固定 | 1 | `CONFIG_ESP_MAIN_TASK_STACK_SIZE`（設定値6144 byte） | `app_main`による起動、リカバリー、OTA適用、worker開始。起動処理完了後にESP-IDFが削除 |
+| `main` | core0固定 | 1 | `CONFIG_ESP_MAIN_TASK_STACK_SIZE`（設定値12288 byte） | `app_main`による起動、リカバリー、OTA適用、worker開始。起動処理完了後にESP-IDFが削除 |
 | `ota_led` | core0固定 | 1 | 2048 byte | OTA適用中の黄LED 100 ms点滅。更新時だけ生成して停止時に自己削除 |
 | `normal_ota` | core0固定 | 4 | 8192 byte | MSC取り外し後の通常OTA適用。対象ファイルがある場合だけ生成 |
 
