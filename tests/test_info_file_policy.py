@@ -106,6 +106,24 @@ class InfoFilePolicyTests(unittest.TestCase):
         self.assertIn("firmware_authenticate_partition", writer)
         self.assertIn("FIRMWARE_AUTH_UNKNOWN", writer)
 
+    def test_recovery_info_is_generated_before_exposure_with_shared_writer(self) -> None:
+        seed = USB_SOURCE.split("static esp_err_t seed_recovery_volume(", 1)[1].split(
+            "static esp_err_t generated_file_matches", 1
+        )[0]
+        writer = USB_SOURCE.split("static esp_err_t write_recovery_info_file(")[-1].split(
+            "static esp_err_t write_setting_editor_file", 1
+        )[0]
+        self.assertIn("ret = write_recovery_info_file(psram.drive_number", seed)
+        self.assertNotIn("write_recovery_text_file(INFO_FILENAME", seed)
+        self.assertIn("write_read_only_file(RECOVERY_MOUNT_PATH", writer)
+        self.assertIn("board_identity_storage_load", writer)
+        self.assertIn("board_info_format_recovery", writer)
+        self.assertIn("firmware_authenticate_partition", writer)
+        self.assertIn("progress_arg) != ESP_OK", writer)
+        self.assertIn("FIRMWARE_AUTH_UNKNOWN", writer)
+        self.assertNotIn("board_select_identity", writer)
+        self.assertNotIn("nvs_flash_erase", writer)
+
 
 class SettingEditorFilePolicyTests(unittest.TestCase):
     def test_editor_is_embedded_from_canonical_doc_file(self) -> None:

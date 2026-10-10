@@ -65,7 +65,7 @@ esp_err_t firmware_update_process_boot(bool external_power_present,
  * Apply UPDATE.BIN from the application-owned recovery volume.
  *
  * Recovery requires USB VBUS and reports ESP_ERR_NOT_FOUND when no input file
- * is present so the caller can expose MSC and wait for a host session.
+ * is present so the caller can release recovery storage and start normally.
  */
 esp_err_t firmware_update_process_recovery(bool external_power_present);
 

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -12,6 +13,7 @@
 #define ESP_ERR_INVALID_STATE 3
 #define ESP_ERR_INVALID_CRC 4
 #define ESP_ERR_INVALID_ARG 5
+#define UPDATE_PATH_BUFFER_SIZE 64U
 #define UPDATE_INPUT_NAME "UPDATE.BIN"
 #define UPDATE_PENDING_NAME "UPDATE.PND"
 #define UPDATE_STORAGE_TIMEOUT_MS 1000U
@@ -84,6 +86,9 @@ static const update_source_context_t flash_source_context = {
 static const update_source_context_t psram_source_context = {
     "/update", "/config", FIRMWARE_UPDATE_SOURCE_PSRAM
 };
+static const update_source_context_t normal_psram_source_context = {
+    "/msc", "/config", FIRMWARE_UPDATE_SOURCE_PSRAM
+};
 static const update_source_context_t *active_source = &flash_source_context;
 static firmware_update_diagnostics_t update_diagnostics;
 static int update_lock;
@@ -99,6 +104,10 @@ static bool pending_marker;
 static bool flash_update_bin;
 static bool flash_update_bad;
 static bool psram_input;
+static bool config_ready;
+static bool input_is_directory;
+static int stat_failure;
+static unsigned io_depth;
 static bool psram_bad;
 static bool vbus_present;
 static bool validation_loses_vbus;
@@ -209,7 +218,23 @@ static bool firmware_update_running_image_pending_verify(void) {
     return pending_verify;
 }
 static bool usb_device_vbus_present(void) { return vbus_present; }
-static bool usb_device_recovery_storage_ready(void) { return true; }
+static bool usb_device_recovery_storage_ready(void) { return config_ready; }
+struct stat { unsigned st_mode; };
+#define S_ISREG(mode) ((mode) == 1U)
+static void make_path_at(const char *mount_path, const char *name,
+                         char *path, size_t capacity) {
+    (void) snprintf(path, capacity, "%s/%s", mount_path, name);
+}
+static int stat(const char *path, struct stat *info) {
+    assert(strcmp(path, "/update/UPDATE.BIN") == 0);
+    assert(io_depth == 1U);
+    if (stat_failure || !psram_input) {
+        errno = stat_failure ? stat_failure : ENOENT;
+        return -1;
+    }
+    info->st_mode = input_is_directory ? 2U : 1U;
+    return 0;
+}
 static bool input_file_exists(const char *name) {
     assert(strcmp(name, UPDATE_INPUT_NAME) == 0);
     assert(active_source == &psram_source_context);
@@ -268,9 +293,16 @@ static esp_err_t reject_input(esp_err_t error, const char *reason,
 }
 static esp_err_t usb_device_storage_begin_app_io(uint32_t timeout) {
     (void) timeout;
+    if (begin_io_result == ESP_OK) {
+        assert(io_depth == 0U);
+        io_depth++;
+    }
     return begin_io_result;
 }
-static void usb_device_storage_end_app_io(void) {}
+static void usb_device_storage_end_app_io(void) {
+    assert(io_depth == 1U);
+    io_depth--;
+}
 static esp_err_t watchdog_service_feed(int actor) {
     (void) actor;
     return ESP_OK;
@@ -301,6 +333,10 @@ static void reset_case(int kind) {
     flash_update_bin = true;
     flash_update_bad = true;
     psram_input = false;
+    config_ready = true;
+    input_is_directory = false;
+    stat_failure = 0;
+    io_depth = 0U;
     psram_bad = false;
     vbus_present = true;
     validation_loses_vbus = false;
@@ -323,6 +359,37 @@ static void reset_case(int kind) {
 }
 
 int main(void) {
+    /* Empty safe eject exits even with unavailable config or pending verify.
+     * It never applies an image or consumes pending update state. */
+    for (unsigned combination = 0U; combination < 4U; combination++) {
+        reset_case(MARKER_RECORD);
+        config_ready = (combination & 1U) != 0U;
+        pending_verify = (combination & 2U) != 0U;
+        assert(firmware_update_process_recovery(true) == ESP_ERR_NOT_FOUND);
+        assert(io_depth == 0U && ota_writes == 0U);
+        assert(pending_marker && marker_removals == 0U);
+        assert(flash_update_bin && flash_update_bad);
+    }
+    reset_case(MARKER_NONE);
+    psram_input = true;
+    stat_failure = EIO;
+    assert(firmware_update_process_recovery(true) == ESP_FAIL);
+    assert(io_depth == 0U && ota_writes == 0U);
+    reset_case(MARKER_NONE);
+    psram_input = true;
+    input_is_directory = true;
+    assert(firmware_update_process_recovery(true) == ESP_ERR_INVALID_ARG);
+    assert(io_depth == 0U && ota_writes == 0U);
+    reset_case(MARKER_NONE);
+    psram_input = true;
+    config_ready = false;
+    assert(firmware_update_process_recovery(true) == ESP_ERR_INVALID_STATE);
+    assert(io_depth == 0U && ota_writes == 0U);
+    reset_case(MARKER_NONE);
+    begin_io_result = ESP_FAIL;
+    assert(firmware_update_process_recovery(true) == ESP_FAIL);
+    assert(io_depth == 0U && ota_writes == 0U);
+
     reset_case(MARKER_NONE);
     assert(firmware_update_process_boot(true, false, 0.0f) == ESP_OK);
     assert(update_diagnostics.source == FIRMWARE_UPDATE_SOURCE_NONE);

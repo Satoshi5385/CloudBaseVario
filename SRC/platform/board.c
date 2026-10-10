@@ -105,7 +105,13 @@ esp_err_t board_init_power_hold(void) {
         return ret;
     }
 
-    return gpio_set_level(PIN_PWR_HOLD, 1U);
+    ret = gpio_set_level(PIN_PWR_HOLD, 1U);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    /* A ROM download request can leave the pad held across reset. Release
+     * it only after the application has prepared a driven-high output. */
+    return gpio_hold_dis(PIN_PWR_HOLD);
 }
 
 bool board_select_identity(const board_identity_t *identity) {

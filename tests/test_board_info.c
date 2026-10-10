@@ -52,8 +52,34 @@ int main(void) {
     assert(strstr(text, "Firmware version: -\r\n") != NULL);
     assert(strstr(text, "Firmware git hash: -\r\n") != NULL);
 
+    identity.gps_installed = 1U;
+    assert(board_info_format_recovery(&identity, descriptor, &firmware,
+                                      &authentication, text));
+    assert(strstr(text, "GPS installed: yes\r\n") != NULL);
+    assert(board_info_format_recovery(NULL, NULL, &firmware,
+                                      &authentication, text));
+    assert(strstr(text, "Board name: UNKNOWN\r\n") != NULL);
+    assert(strstr(text, "Board ID: UNKNOWN\r\n") != NULL);
+    assert(strstr(text, "Serial number: UNKNOWN\r\n") != NULL);
+    assert(strstr(text, "GPS installed: UNKNOWN\r\n") != NULL);
+    assert(strstr(text, "Firmware authenticity: OFFICIAL\r\n") != NULL);
+    assert(strstr(text, authentication.payload_sha256) != NULL);
+    assert(!board_info_format(NULL, NULL, &firmware, &authentication, text));
+    assert(!board_info_format_recovery(NULL, descriptor, &firmware,
+                                       &authentication, text));
+    authentication.authenticity = FIRMWARE_AUTH_UNKNOWN;
+    authentication.key_id[0] = '\0';
+    authentication.payload_sha256[0] = '\0';
+    assert(board_info_format_recovery(NULL, NULL, &firmware,
+                                      &authentication, text));
+    assert(strstr(text, "Firmware authenticity: UNKNOWN\r\n") != NULL);
+    assert(strstr(text, "Authenticity key ID: -\r\n") != NULL);
+    assert(strstr(text, "Firmware image SHA-256: -\r\n") != NULL);
+
     identity.board_id = UINT16_C(0x9999);
     assert(!board_info_format(&identity, descriptor, &firmware, &authentication,
                               text));
+    assert(!board_info_format_recovery(&identity, descriptor, &firmware,
+                                       &authentication, text));
     return 0;
 }

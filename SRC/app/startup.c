@@ -12,9 +12,11 @@
 #include "domain/app_config.h"
 #include "domain/battery_level.h"
 #include "domain/system_policy.h"
+#include "driver/gpio.h"
 #include "esp_flash.h"
 #include "esp_log.h"
 #include "esp_psram.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -295,8 +297,18 @@ static void recovery_service_cdc(void) {
                 if (strcmp(command, "DIAG STATUS") == 0) {
                     recovery_write_diagnostics();
                 } else if (strcmp(command, "FLASH BOOT") == 0) {
-                    REG_SET_BIT(RTC_CNTL_OPTION1_REG,
-                                RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+                    /* Keep the external power latch asserted while ROM owns
+                     * the chip and no application can drive GPIO47. */
+                    if (gpio_hold_en(PIN_PWR_HOLD) != ESP_OK) {
+                        (void) usb_device_write("ERR FLASH BOOT power hold\r\n");
+                        command_length = 0U;
+                        continue;
+                    }
+                    REG_WRITE(RTC_CNTL_OPTION1_REG,
+                              RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+                    /* Reset the USB peripheral with the digital domain;
+                     * a CPU-only reset can leave TinyUSB owning the PHY. */
+                    esp_rom_software_reset_system();
                     esp_restart();
                 }
                 command_length = 0U;
@@ -313,13 +325,8 @@ static void recovery_service_cdc(void) {
     }
 }
 
-static void recovery_stop(esp_err_t error, const char *message) {
+static esp_err_t recovery_release_storage(void) {
     esp_err_t stop_result;
-    esp_err_t deinit_result;
-
-    if (message != NULL) {
-        ESP_LOGE(TAG, "%s: %s", message, esp_err_to_name(error));
-    }
     do {
         stop_result = usb_device_stop();
         if (stop_result != ESP_OK) {
@@ -328,15 +335,25 @@ static void recovery_stop(esp_err_t error, const char *message) {
         }
     } while (stop_result == ESP_ERR_INVALID_STATE ||
              stop_result == ESP_ERR_NOT_FINISHED);
-    if (stop_result == ESP_OK) {
-        deinit_result = usb_device_recovery_storage_deinit();
-        if (deinit_result != ESP_OK) {
-            ESP_LOGE(TAG, "recovery PSRAM release failed: %s",
-                     esp_err_to_name(deinit_result));
-        }
-    } else {
-        ESP_LOGE(TAG, "recovery USB stop failed: %s",
-                 esp_err_to_name(stop_result));
+    if (stop_result != ESP_OK) {
+        return stop_result;
+    }
+    return usb_device_recovery_storage_deinit();
+}
+
+static void recovery_stop(esp_err_t error, const char *message) {
+    esp_err_t release_result;
+
+    if (message != NULL) {
+        ESP_LOGE(TAG, "%s: %s", message, esp_err_to_name(error));
+    }
+    release_result = recovery_release_storage();
+    if (release_result != ESP_OK) {
+        ESP_LOGE(TAG, "recovery storage release failed: %s",
+                 esp_err_to_name(release_result));
+    }
+    if (error == ESP_OK) {
+        app_tasks_run_safe_stop();
     }
     board_set_status_leds(false, true);
     (void) board_set_power_hold(false);
@@ -350,7 +367,13 @@ static void run_recovery_mode(void) {
     usb_device_diagnostics_t diagnostics = {0};
     firmware_update_diagnostics_t update_diagnostics = {0};
     esp_err_t ret;
+    system_policy_state_t power_policy = {0};
+    system_policy_input_t power_input = {
+        .sw1_pressed = board_is_sw1_pressed(),
+    };
+    system_policy_actions_t power_actions = {0};
 
+    system_policy_init(&power_policy, &power_input);
     watchdog_service_mark_stage(WATCHDOG_STAGE_INITIALIZING);
     board_set_status_leds(false, true);
     if (!system_io_external_power_present()) {
@@ -389,7 +412,13 @@ static void run_recovery_mode(void) {
 
         do {
             ret = usb_device_wait_for_host_release(
-                release_count, RECOVERY_STORAGE_RELEASE_WAIT_MS);
+                release_count, STARTUP_POWER_SAMPLE_PERIOD_MS);
+            power_input.sw1_pressed = board_is_sw1_pressed();
+            system_policy_step(&power_policy, &power_input, &power_actions);
+            if (power_actions.request_power_off) {
+                ESP_LOGI(TAG, "recovery SW1 long press: power off");
+                recovery_stop(ESP_OK, NULL);
+            }
             recovery_service_cdc();
             feed_startup_watchdog();
             if (!system_io_external_power_present()) {
@@ -401,12 +430,15 @@ static void run_recovery_mode(void) {
             recovery_stop(ret, "recovery MSC ownership failed");
         }
 
-        if (!usb_device_recovery_storage_ready()) {
-            ESP_LOGW(TAG,
-                     "recovery update disabled because config state storage is unavailable");
-            continue;
-        }
         ret = firmware_update_process_recovery(true);
+        if (ret == ESP_ERR_NOT_FOUND) {
+            ESP_LOGI(TAG, "safe eject without UPDATE.BIN: normal startup");
+            ret = recovery_release_storage();
+            if (ret != ESP_OK) {
+                recovery_stop(ret, "recovery exit cleanup failed");
+            }
+            return;
+        }
         feed_startup_watchdog();
         if (!system_io_external_power_present()) {
             recovery_stop(ESP_ERR_INVALID_STATE,
@@ -419,9 +451,7 @@ static void run_recovery_mode(void) {
             recovery_stop(update_diagnostics.last_error,
                           "recovery pending-state cleanup failed");
         }
-        if (ret == ESP_ERR_NOT_FOUND) {
-            ESP_LOGW(TAG, "safe eject completed without UPDATE.BIN");
-        } else if (ret != ESP_OK) {
+        if (ret != ESP_OK) {
             ESP_LOGW(TAG, "recovery update rejected: %s",
                      esp_err_to_name(ret));
         }
@@ -602,6 +632,7 @@ void app_startup_run(void) {
     bool usb_msc_gate_required = false;
     bool imu_accel_calibration_required = false;
     bool ota_confirmation_boot = false;
+    bool recovery_completed = false;
     startup_boot_gesture_t boot_gesture = STARTUP_BOOT_GESTURE_NONE;
     watchdog_boot_action_t watchdog_boot_action =
         WATCHDOG_BOOT_REQUIRE_SW1;
@@ -658,6 +689,7 @@ void app_startup_run(void) {
         ESP_LOGW(TAG, "SW2+SW3 startup request: entering MSC recovery");
         watchdog_service_mark_user_confirmed();
         run_recovery_mode();
+        recovery_completed = true;
     }
 
     if (board_identity_storage_load(
@@ -670,7 +702,8 @@ void app_startup_run(void) {
     startup_preparation_started = start_startup_preparation();
     if (ota_confirmation_boot) {
         board_set_status_leds_brightness(100U, false);
-    } else if (watchdog_boot_action != WATCHDOG_BOOT_REQUIRE_SW1) {
+    } else if (recovery_completed ||
+               watchdog_boot_action != WATCHDOG_BOOT_REQUIRE_SW1) {
         board_set_status_leds_brightness(100U, false);
     } else {
         watchdog_service_mark_stage(WATCHDOG_STAGE_POWER_ON_WAIT);

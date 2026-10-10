@@ -25,6 +25,7 @@
 #include "freertos/task.h"
 #include "mbedtls/platform_util.h"
 #include "platform/board.h"
+#include "platform/board_identity_storage.h"
 #include "platform/imu_calibration_storage.h"
 #include "platform/msc_file_sync.h"
 #include "platform/watchdog_service.h"
@@ -100,6 +101,8 @@ static char serial_number[USB_SERIAL_NUMBER_LENGTH];
 static uint8_t generated_file_io_buffer[GENERATED_FILE_IO_CHUNK_BYTES];
 static esp_core_dump_summary_t crash_summary;
 static char crash_report[1024];
+static esp_err_t write_recovery_info_file(
+    BYTE pdrv, usb_storage_progress_cb_t progress_cb, void *progress_arg);
 static void export_crash_files(const char *base_path, BYTE pdrv,
                                usb_storage_progress_cb_t progress_cb,
                                void *progress_arg);
@@ -138,7 +141,9 @@ static const char recovery_readme[] =
     "\r\n"
     "Copy the signed UPDATE.BIN to this drive, then use the operating\r\n"
     "system's safe-eject action. Keep USB connected until the device\r\n"
-    "restarts. Files on this volume are lost when USB power is removed.\r\n";
+    "restarts. Safe eject without UPDATE.BIN starts normal operation.\r\n"
+    "Release SW1, then hold it for 1 second to power off.\r\n"
+    "Files on this volume are lost when USB power is removed.\r\n";
 
 static const tusb_desc_device_t usb_device_descriptor = {
     .bLength = sizeof(tusb_desc_device_t),
@@ -453,11 +458,8 @@ static esp_err_t write_recovery_init_failure_status(esp_err_t error) {
 
 static esp_err_t seed_recovery_volume(usb_storage_progress_cb_t progress_cb,
                                       void *progress_arg) {
-    const esp_app_desc_t *app = esp_app_get_description();
-    firmware_metadata_t metadata = {0};
     tinyusb_msc_psram_diagnostics_t psram = {0};
     char label[16];
-    char info[192];
     int length;
     esp_err_t ret;
 
@@ -472,21 +474,8 @@ static esp_err_t seed_recovery_volume(usb_storage_progress_cb_t progress_cb,
         f_setlabel(label) != FR_OK) {
         return ESP_FAIL;
     }
-    if (app != NULL) {
-        (void) firmware_metadata_parse(app->version, sizeof(app->version),
-                                       &metadata);
-    } else {
-        (void) firmware_metadata_parse(NULL, 0U, &metadata);
-    }
-    length = snprintf(
-        info, sizeof(info),
-        "CloudBaseVario recovery\r\nmedium=PSRAM\r\nvolatile=1\r\n"
-        "version=%s\r\nhash=%s\r\n",
-        metadata.version, metadata.git_hash);
-    if (length <= 0 || (size_t) length >= sizeof(info)) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-    ret = write_recovery_text_file(INFO_FILENAME, info);
+    ret = write_recovery_info_file(psram.drive_number, progress_cb,
+                                   progress_arg);
     if (ret == ESP_OK) {
         ret = write_recovery_text_file(RECOVERY_README_FILENAME,
                                        recovery_readme);
@@ -901,6 +890,61 @@ static esp_err_t write_info_file(const char *base_path, BYTE pdrv,
                                 (const uint8_t *) contents,
                                 strlen(contents), progress_cb,
                                 progress_arg);
+}
+
+static esp_err_t write_recovery_info_file(
+    BYTE pdrv, usb_storage_progress_cb_t progress_cb, void *progress_arg) {
+    board_identity_t identity = {0};
+    board_identity_storage_diagnostics_t diagnostics = {0};
+    const board_identity_t *available_identity = NULL;
+    const board_descriptor_t *descriptor = NULL;
+    const esp_app_desc_t *app = esp_app_get_description();
+    const esp_partition_t *running_partition;
+    firmware_metadata_t firmware = {0};
+    firmware_authentication_t authentication = {0};
+    /* Storage seeding is serialized before host exposure. */
+    static char board_text[BOARD_INFO_TEXT_CAPACITY];
+    static char contents[BOARD_INFO_TEXT_CAPACITY + 192U];
+    int length;
+
+    report_storage_progress(progress_cb, progress_arg);
+    if (board_identity_storage_load(&identity, &diagnostics) ==
+        BOARD_IDENTITY_LOAD_VALID) {
+        available_identity = &identity;
+        descriptor = board_identity_descriptor(identity.board_id);
+    }
+    report_storage_progress(progress_cb, progress_arg);
+    if (app != NULL) {
+        (void) firmware_metadata_parse(app->version, sizeof(app->version),
+                                       &firmware);
+    } else {
+        (void) firmware_metadata_parse(NULL, 0U, &firmware);
+    }
+    running_partition = esp_ota_get_running_partition();
+    if (running_partition == NULL ||
+        firmware_authenticate_partition(running_partition,
+                                        "CloudBaseVario-Aohazuku",
+                                        &authentication, progress_cb,
+                                        progress_arg) != ESP_OK) {
+        authentication.authenticity = FIRMWARE_AUTH_UNKNOWN;
+    }
+    if (!board_info_format_recovery(available_identity, descriptor, &firmware,
+                                    &authentication, board_text)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    length = snprintf(
+        contents, sizeof(contents),
+        "CloudBaseVario recovery\r\nmedium=PSRAM\r\nvolatile=1\r\n"
+        "version=%s\r\nhash=%s\r\n"
+        "Board identity status: %s\r\n%s",
+        firmware.version, firmware.git_hash,
+        board_identity_load_result_name(diagnostics.result), board_text);
+    if (length <= 0 || (size_t) length >= sizeof(contents)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return write_read_only_file(RECOVERY_MOUNT_PATH, pdrv, INFO_FILENAME,
+                                (const uint8_t *) contents, (size_t) length,
+                                progress_cb, progress_arg);
 }
 
 static esp_err_t write_setting_editor_file(
@@ -1592,8 +1636,23 @@ esp_err_t usb_device_recovery_storage_deinit(void) {
         heap_caps_free(recovery_psram_buffer);
         recovery_psram_buffer = NULL;
     }
+    /* Recovery runs before application workers. Once both media and the MSC
+     * driver are released, discard the service locks so normal startup can
+     * install its own MSC driver and durable-eject callback. */
+    if (first_error == ESP_OK) {
+        if (storage_io_mutex != NULL) {
+            vSemaphoreDelete(storage_io_mutex);
+            storage_io_mutex = NULL;
+        }
+        if (msc_policy_mutex != NULL) {
+            vSemaphoreDelete(msc_policy_mutex);
+            msc_policy_mutex = NULL;
+        }
+    }
     recovery_storage_active = false;
     portENTER_CRITICAL(&state_lock);
+    msc_exposure_enabled = false;
+    msc_exposure_requested = false;
     usb_diagnostics.msc_driver_ready = false;
     usb_diagnostics.msc_media_ready = false;
     usb_diagnostics.storage_ready = false;

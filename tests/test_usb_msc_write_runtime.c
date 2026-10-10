@@ -13,6 +13,8 @@ typedef int tinyusb_msc_mount_point_t;
 typedef void *tinyusb_msc_storage_handle_t;
 typedef struct { int unused; } storage_medium_t;
 typedef void (*tusb_msc_callback_t)(void);
+typedef esp_err_t (*tusb_msc_eject_callback_t)(
+    tinyusb_msc_storage_handle_t, void *);
 typedef struct {
     int id;
     uint8_t lun;

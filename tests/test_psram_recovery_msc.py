@@ -77,7 +77,7 @@ class PsramRecoveryMscTests(unittest.TestCase):
         self.assertIn("write_recovery_init_failure_status(ret)", recovery)
 
     def test_vbus_loss_stops_io_then_zeroes_and_frees_disk(self) -> None:
-        stop = body(STARTUP, "static void recovery_stop(", "static void run_recovery_mode(")
+        stop = body(STARTUP, "static esp_err_t recovery_release_storage(", "static void run_recovery_mode(")
         deinit = body(
             USB,
             "esp_err_t usb_device_recovery_storage_deinit(",

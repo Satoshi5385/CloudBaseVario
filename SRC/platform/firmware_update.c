@@ -1049,8 +1049,36 @@ esp_err_t firmware_update_process_boot(bool external_power_present,
 }
 
 esp_err_t firmware_update_process_recovery(bool external_power_present) {
-    if (!external_power_present || !usb_device_vbus_present() ||
-        !usb_device_recovery_storage_ready()) {
+    char path[UPDATE_PATH_BUFFER_SIZE];
+    struct stat file_info;
+    esp_err_t ret;
+    int stat_result;
+    int stat_error;
+
+    if (!external_power_present || !usb_device_vbus_present()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Check the released PSRAM volume before config availability and OTA
+     * confirmation: an empty eject must also leave those recovery boots. */
+    ret = usb_device_storage_begin_app_io(UPDATE_STORAGE_TIMEOUT_MS);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    make_path_at(psram_source_context.input_mount_path, UPDATE_INPUT_NAME,
+                 path, sizeof(path));
+    stat_result = stat(path, &file_info);
+    stat_error = errno;
+    usb_device_storage_end_app_io();
+    if (stat_result != 0) {
+        if (stat_error == ENOENT) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        return ESP_FAIL;
+    }
+    if (!S_ISREG(file_info.st_mode)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!usb_device_recovery_storage_ready()) {
         return ESP_ERR_INVALID_STATE;
     }
     return process_update(&psram_source_context, true, false, 0.0f, true);

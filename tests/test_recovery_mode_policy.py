@@ -4,6 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 STARTUP = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
+BOARD = (ROOT / "SRC/platform/board.c").read_text(encoding="utf-8")
 USB = (ROOT / "SRC/platform/usb_device_service.c").read_text(encoding="utf-8")
 USB_HEADER = (ROOT / "SRC/platform/usb_device_service.h").read_text(
     encoding="utf-8"
@@ -24,13 +25,29 @@ class RecoveryModePolicyTests(unittest.TestCase):
         command = body(
             STARTUP,
             "static void recovery_service_cdc(void)",
-            "static void recovery_stop",
+            "static esp_err_t recovery_release_storage",
         )
         self.assertIn('strcmp(command, "FLASH BOOT") == 0', command)
         self.assertIn("RTC_CNTL_FORCE_DOWNLOAD_BOOT", command)
-        self.assertIn("esp_restart();", command)
+        self.assertIn("esp_rom_software_reset_system();", command)
+        self.assertIn("gpio_hold_en(PIN_PWR_HOLD)", command)
+        self.assertLess(
+            command.index("RTC_CNTL_FORCE_DOWNLOAD_BOOT"),
+            command.index("esp_rom_software_reset_system();"),
+        )
         self.assertNotIn("usb_device_wait_for_host_release", command)
         self.assertNotIn("usb_device_stop", command)
+
+    def test_power_hold_is_released_after_gpio_is_driven_high(self) -> None:
+        init = body(
+            BOARD,
+            "esp_err_t board_init_power_hold(void)",
+            "bool board_select_identity",
+        )
+        self.assertLess(
+            init.rindex("gpio_set_level(PIN_PWR_HOLD, 1U)"),
+            init.index("gpio_hold_dis(PIN_PWR_HOLD)"),
+        )
 
     def test_recovery_status_reports_previous_reset(self) -> None:
         diagnostics = body(
@@ -175,6 +192,56 @@ class RecoveryModePolicyTests(unittest.TestCase):
         self.assertIn("RECOVERY_STORAGE_RELEASE_WAIT_MS UINT32_C(100)", STARTUP)
         self.assertIn("feed_startup_watchdog();", recovery)
         self.assertGreaterEqual(recovery.count("system_io_external_power_present()"), 2)
+
+    def test_recovery_power_off_uses_normal_policy_and_safe_cleanup(self) -> None:
+        recovery = body(STARTUP, "static void run_recovery_mode(void)",
+                        "static bool nvs_recovery_required")
+        cleanup = body(STARTUP, "static esp_err_t recovery_release_storage(void)",
+                       "static void run_recovery_mode(void)")
+        self.assertIn("system_policy_init(&power_policy, &power_input)", recovery)
+        self.assertIn("release_count, STARTUP_POWER_SAMPLE_PERIOD_MS)", recovery)
+        self.assertIn("system_policy_step(&power_policy, &power_input, &power_actions)", recovery)
+        self.assertIn("if (power_actions.request_power_off)", recovery)
+        self.assertIn("recovery_stop(ESP_OK, NULL)", recovery)
+        self.assertLess(cleanup.index("usb_device_stop()"),
+                        cleanup.index("usb_device_recovery_storage_deinit()"))
+        self.assertLess(cleanup.index("recovery_release_storage();"),
+                        cleanup.index("app_tasks_run_safe_stop();"))
+
+    def test_empty_eject_cleans_up_then_continues_normal_startup(self) -> None:
+        recovery = body(STARTUP, "static void run_recovery_mode(void)",
+                        "static bool nvs_recovery_required")
+        empty = body(recovery, "if (ret == ESP_ERR_NOT_FOUND)",
+                     "        feed_startup_watchdog();")
+        self.assertIn("recovery_release_storage();", empty)
+        self.assertIn("return;", empty)
+        self.assertNotIn("esp_restart", empty)
+        self.assertNotIn("usb_device_enable_msc", empty)
+        self.assertIn("recovery_completed = true;", STARTUP)
+        self.assertIn("else if (recovery_completed ||", STARTUP)
+
+    def test_missing_input_is_checked_before_config_and_pending_confirmation(self) -> None:
+        wrapper = body(UPDATE, "esp_err_t firmware_update_process_recovery(",
+                       "esp_err_t firmware_update_process_normal_psram")
+        self.assertLess(wrapper.index("usb_device_storage_begin_app_io"),
+                        wrapper.index("stat(path, &file_info)"))
+        self.assertLess(wrapper.index("usb_device_storage_end_app_io"),
+                        wrapper.index("return ESP_ERR_NOT_FOUND"))
+        self.assertIn("if (stat_error == ENOENT)", wrapper)
+        self.assertLess(wrapper.index("return ESP_ERR_NOT_FOUND"),
+                        wrapper.index("usb_device_recovery_storage_ready()"))
+        self.assertLess(wrapper.index("return ESP_ERR_NOT_FOUND"),
+                        wrapper.index("return process_update"))
+
+    def test_recovery_cleanup_allows_normal_storage_reinitialization(self) -> None:
+        cleanup = body(USB, "esp_err_t usb_device_recovery_storage_deinit(",
+                       "bool usb_device_recovery_storage_ready(")
+        self.assertLess(cleanup.index("tinyusb_msc_uninstall_driver()"),
+                        cleanup.index("vSemaphoreDelete(storage_io_mutex)"))
+        self.assertIn("storage_io_mutex = NULL;", cleanup)
+        self.assertIn("msc_policy_mutex = NULL;", cleanup)
+        self.assertIn("msc_exposure_enabled = false;", cleanup)
+        self.assertIn("msc_exposure_requested = false;", cleanup)
 
     def test_recovery_ota_reuses_boot_authentication_path(self) -> None:
         process = body(
