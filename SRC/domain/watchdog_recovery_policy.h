@@ -23,6 +23,7 @@ typedef enum {
     WATCHDOG_BOOT_REQUIRE_SW1 = 0,
     WATCHDOG_BOOT_OTA_CONFIRMATION,
     WATCHDOG_BOOT_AUTO_RECOVER,
+    WATCHDOG_BOOT_SAFE_STOP_RESUME,
 } watchdog_boot_action_t;
 
 typedef enum {
@@ -61,6 +62,22 @@ typedef struct {
     watchdog_boot_action_t action;
     watchdog_recovery_state_t next_state;
 } watchdog_recovery_decision_t;
+
+/** One-shot physical power-on confirmation retained across software reset. */
+typedef struct {
+    uint32_t magic;
+    uint32_t magic_inverse;
+    uint32_t version;
+    uint32_t version_inverse;
+} watchdog_safe_stop_resume_record_t;
+
+/** Arm a retained confirmation only after the SAFE_STOP hold completes. */
+void watchdog_safe_stop_resume_arm(watchdog_safe_stop_resume_record_t *record);
+/** Consume on every boot, preserving OTA priority and all unrelated actions. */
+watchdog_boot_action_t watchdog_safe_stop_resume_consume(
+    watchdog_safe_stop_resume_record_t *record,
+    watchdog_reset_kind_t reset_kind, watchdog_stage_t previous_stage,
+    watchdog_boot_action_t default_action);
 
 /** Report whether a reset kind is eligible for bounded automatic recovery. */
 bool watchdog_recovery_reset_is_eligible(watchdog_reset_kind_t reset_kind);

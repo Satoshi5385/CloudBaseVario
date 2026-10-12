@@ -29,6 +29,7 @@ typedef struct {
 typedef struct {
     watchdog_recovery_state_t recovery[2];
     watchdog_runtime_record_t runtime;
+    watchdog_safe_stop_resume_record_t safe_stop_resume;
 } watchdog_rtc_store_t;
 
 static RTC_NOINIT_ATTR watchdog_rtc_store_t rtc_store;
@@ -201,6 +202,9 @@ esp_err_t watchdog_service_begin_boot(bool ota_pending_verify,
     decision = watchdog_recovery_decide(
         reset_kind, ota_pending_verify, prior_valid, prior_state_pointer,
         retained_stage, suspected);
+    decision.action = watchdog_safe_stop_resume_consume(
+        &rtc_store.safe_stop_resume, reset_kind, retained_stage,
+        decision.action);
     current_recovery_state = decision.next_state;
     store_recovery_state(&current_recovery_state);
     initialize_runtime_record();
@@ -317,6 +321,21 @@ void watchdog_service_mark_user_confirmed(void) {
     portENTER_CRITICAL(&service_lock);
     clear_recovery_attempts();
     portEXIT_CRITICAL(&service_lock);
+}
+
+esp_err_t watchdog_service_request_safe_stop_resume(void) {
+    if (!service_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    portENTER_CRITICAL(&service_lock);
+    if (previous_stage() != WATCHDOG_STAGE_SAFE_STOP) {
+        portEXIT_CRITICAL(&service_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    clear_recovery_attempts();
+    watchdog_safe_stop_resume_arm(&rtc_store.safe_stop_resume);
+    portEXIT_CRITICAL(&service_lock);
+    return ESP_OK;
 }
 
 void watchdog_service_update_active(void) {

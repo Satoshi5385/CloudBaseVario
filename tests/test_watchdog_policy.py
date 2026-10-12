@@ -92,14 +92,30 @@ class WatchdogPolicyTests(unittest.TestCase):
         self.assertNotIn("watchdog_service_register_current", BLE_WORKER)
 
     def test_safe_stop_sw1_confirmation_clears_recovery_window(self) -> None:
-        safe_stop = WORKERS[
-            WORKERS.index("static void safe_stop_qualify_power_on") :
-            WORKERS.index("static void run_safe_stop_polling_fallback")
+        request = SERVICE[
+            SERVICE.index("esp_err_t watchdog_service_request_safe_stop_resume") :
+            SERVICE.index("void watchdog_service_update_active")
+        ]
+        self.assertIn("previous_stage() != WATCHDOG_STAGE_SAFE_STOP", request)
+        self.assertLess(
+            request.index("clear_recovery_attempts();"),
+            request.index("watchdog_safe_stop_resume_arm("),
+        )
+
+    def test_resume_is_consumed_before_runtime_stage_is_reinitialized(self) -> None:
+        boot = SERVICE[
+            SERVICE.index("esp_err_t watchdog_service_begin_boot") :
+            SERVICE.index("esp_err_t watchdog_service_register_current")
         ]
         self.assertLess(
-            safe_stop.index("watchdog_service_mark_user_confirmed();"),
-            safe_stop.index("esp_restart();"),
+            boot.index("watchdog_recovery_decide("),
+            boot.index("watchdog_safe_stop_resume_consume("),
         )
+        self.assertLess(
+            boot.index("watchdog_safe_stop_resume_consume("),
+            boot.index("initialize_runtime_record();"),
+        )
+        self.assertIn("current_diagnostics.boot_action = decision.action;", boot)
 
     def test_intentional_fatal_and_shutdown_paths_are_wdt_safe(self) -> None:
         self.assertIn(

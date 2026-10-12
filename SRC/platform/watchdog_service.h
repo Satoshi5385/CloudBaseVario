@@ -37,6 +37,9 @@ void watchdog_service_mark_stage(watchdog_stage_t stage);
 /** A physical SW1 confirmation begins a new bounded recovery window. */
 void watchdog_service_mark_user_confirmed(void);
 
+/** Record a completed SAFE_STOP SW1 hold for the immediately following reboot. */
+esp_err_t watchdog_service_request_safe_stop_resume(void);
+
 /** Track ACTIVE time and restore one auto-recovery allowance after five minutes. */
 void watchdog_service_update_active(void);
 

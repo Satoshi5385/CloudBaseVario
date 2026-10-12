@@ -220,8 +220,49 @@ class PowerOnHoldPolicyTests(unittest.TestCase):
 
         self.assertIn("system_policy_power_on_brightness(", loop)
         self.assertIn("hold_time_ms >= POWER_ON_HOLD_MS", loop)
-        self.assertIn("esp_restart();", loop)
+        self.assertIn("safe_stop_restart_power_on();", loop)
         self.assertNotIn("hold_time_ms >= POWER_OFF_HOLD_MS", loop)
+
+    def test_both_safe_stop_paths_share_confirmed_restart(self) -> None:
+        helper = TASK_SOURCE[
+            TASK_SOURCE.index("static void safe_stop_restart_power_on") :
+            TASK_SOURCE.index("static void safe_stop_qualify_power_on")
+        ]
+        paths = TASK_SOURCE[
+            TASK_SOURCE.index("static void safe_stop_qualify_power_on") :
+            TASK_SOURCE.index("static void run_safe_stop_loop")
+        ]
+        self.assertEqual(paths.count("safe_stop_restart_power_on();"), 2)
+        self.assertNotIn("esp_restart();", paths)
+        self.assertLess(
+            helper.index("board_set_power_hold(true)"),
+            helper.index("watchdog_service_request_safe_stop_resume()"),
+        )
+        self.assertLess(
+            helper.index("watchdog_service_request_safe_stop_resume()"),
+            helper.index("esp_restart();"),
+        )
+        self.assertIn("board_set_power_hold(false)", helper)
+        failure = helper[helper.index("if (ret != ESP_OK) {\n        ESP_LOGE") :]
+        self.assertLess(failure.index("return;"), failure.index("esp_restart();"))
+
+    def test_confirmed_resume_uses_existing_startup_without_a_second_hold(self) -> None:
+        start = MAIN_SOURCE.index("    if (ota_confirmation_boot) {\n        board_set_status")
+        branch = MAIN_SOURCE[
+            start : MAIN_SOURCE.index(
+                "watchdog_service_mark_stage(WATCHDOG_STAGE_INITIALIZING)", start
+            )
+        ]
+        self.assertIn("watchdog_boot_action != WATCHDOG_BOOT_REQUIRE_SW1", branch)
+        self.assertLess(
+            branch.index("watchdog_boot_action != WATCHDOG_BOOT_REQUIRE_SW1"),
+            branch.index("} else {\n"),
+        )
+        self.assertEqual(MAIN_SOURCE.count("app_tasks_play_startup_sound("), 1)
+        self.assertNotIn("app_tasks_play_startup_sound(", TASK_SOURCE[
+            TASK_SOURCE.index("static void safe_stop_restart_power_on") :
+            TASK_SOURCE.index("static void run_safe_stop_loop")
+        ])
 
 if __name__ == "__main__":
     unittest.main()

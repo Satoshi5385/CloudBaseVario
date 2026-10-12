@@ -704,6 +704,7 @@ void app_startup_run(void) {
         board_set_status_leds_brightness(100U, false);
     } else if (recovery_completed ||
                watchdog_boot_action != WATCHDOG_BOOT_REQUIRE_SW1) {
+        /* SAFE_STOP already confirmed SW1; release is allowed after that hold. */
         board_set_status_leds_brightness(100U, false);
     } else {
         watchdog_service_mark_stage(WATCHDOG_STAGE_POWER_ON_WAIT);

@@ -2201,6 +2201,24 @@ static bool safe_stop_confirm_level(bool target_pressed,
     }
 }
 
+static void safe_stop_restart_power_on(void) {
+    esp_err_t ret = board_set_power_hold(true);
+
+    if (ret == ESP_OK) {
+        ret = watchdog_service_request_safe_stop_resume();
+        if (ret != ESP_OK) {
+            (void) board_set_power_hold(false);
+        }
+    }
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "SAFE_STOP power-on restart rejected: %s",
+                 esp_err_to_name(ret));
+        board_set_safe_indicators();
+        return;
+    }
+    esp_restart();
+}
+
 static void safe_stop_qualify_power_on(bool safe_sleep_enabled,
                                        watchdog_actor_t watchdog_actor) {
     button_debounce_t sw1 = {
@@ -2225,8 +2243,9 @@ static void safe_stop_qualify_power_on(bool safe_sleep_enabled,
                     hold_time_ms, POWER_ON_HOLD_MS),
                 false);
             if (hold_time_ms >= POWER_ON_HOLD_MS) {
-                watchdog_service_mark_user_confirmed();
-                esp_restart();
+                safe_stop_restart_power_on();
+                safe_stop_interaction_end(safe_sleep_enabled);
+                return;
             }
         } else {
             board_set_safe_indicators();
@@ -2274,8 +2293,9 @@ static void run_safe_stop_polling_fallback(bool safe_sleep_enabled,
             board_set_safe_indicators();
         }
         if (power_on_hold_active && hold_time_ms >= POWER_ON_HOLD_MS) {
-            watchdog_service_mark_user_confirmed();
-            esp_restart();
+            safe_stop_restart_power_on();
+            hold_time_ms = 0U;
+            was_released = false;
         }
 
         vTaskDelay(pdMS_TO_TICKS(SAFE_STOP_QUALIFICATION_PERIOD_MS));

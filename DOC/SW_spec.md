@@ -41,7 +41,7 @@ BMP581の気圧とICM-42688P-HXYの姿勢補正済み鉛直加速度から高度
 ### 電源、スイッチ、LED
 
 - `app_main()`の先頭で、他の初期化より先に `PIN_PWR_HOLD`（GPIO47）を出力Highへ設定し、電源を自己保持すること。ROM・2nd stage bootloaderの起動時間中はハードウェア側のラッチで電源を維持する。
-- `BOOT`後は原則として `POWER_ON_WAIT`へ入り、安全GPIOと緑LED PWMを初期化してSW1を10 ms周期、30 msデバウンスで監視すること。`POWER_ON_HOLD_MS`（既定1000 ms）の連続押下成立まで、一時taskでは専用NVSの読込みとブザー用LEDCの無音初期化だけを許可し、NVS消去・書込み、USB、センサー、通常のRTOS資源およびBLEを開始してはならない。ただし、実行中partitionが`ESP_OTA_IMG_PENDING_VERIFY`のOTA初回boot、またはRTC保持された正常な復帰記録に対する最初の`ESP_RST_TASK_WDT`／`ESP_RST_INT_WDT` bootでは長押し判定を省略し、緑LEDを100 %にして同じ起動準備と確定音を実行すること。後者は`ACTIVE`を5分継続するまで1回だけ許可し、5分以内の再発、RTC記録不正、generic WDT、panic、brownoutおよびsoftware resetは`POWER_ON_WAIT`を省略してはならない。
+- `BOOT`後は原則として `POWER_ON_WAIT`へ入り、安全GPIOと緑LED PWMを初期化してSW1を10 ms周期、30 msデバウンスで監視すること。`POWER_ON_HOLD_MS`（既定1000 ms）の連続押下成立まで、一時taskでは専用NVSの読込みとブザー用LEDCの無音初期化だけを許可し、NVS消去・書込み、USB、センサー、通常のRTOS資源およびBLEを開始してはならない。ただし、実行中partitionが`ESP_OTA_IMG_PENDING_VERIFY`のOTA初回boot、またはRTC保持された正常な復帰記録に対する最初の`ESP_RST_TASK_WDT`／`ESP_RST_INT_WDT` bootでは長押し判定を省略し、緑LEDを100 %にして同じ起動準備と確定音を実行すること。後者は`ACTIVE`を5分継続するまで1回だけ許可し、5分以内の再発、RTC記録不正、generic WDT、panic、brownoutおよび起動確認記録のないsoftware resetは`POWER_ON_WAIT`を省略してはならない。SAFE_STOPでSW1の1秒長押しが成立し、RTC起動確認記録が正常で、直前stageがSAFE_STOPかつ`ESP_RST_SW`の場合は`SAFE_STOP_RESUME`として長押し判定を省略する。OTA pending-verifyを優先し、起動確認記録は受理・不受理にかかわらず起動時に消去して一度だけ使用する。
 - `POWER_ON_WAIT`中はブザーと黄LEDを停止し、緑LEDを押下確定時間に比例して消灯から100 %まで線形増光すること。規定時間前にSW1を離した場合は両LEDを消灯して `PIN_PWR_HOLD`をLowにすること。
 - OTA初回boot以外では、安全GPIOと起動Task Watchdogの初期化後、製造用board identity、NVS、音声、設定および通常serviceを開始する前に起動時のSW2+SW3を判定する。30 ms以上安定した同時押下をさらに2秒継続した場合はMSCリカバリーモードへ入り、途中で一方を離した場合は曖昧入力としてリカバリーを行わない。SW3単独およびSW2単独の起動操作では設定FATをformatせず、特別処理を行わない。
 - 電源ON確定後は、専用NVSから復元した音量で起動サウンドを1回再生し、緑LEDを100 %、黄LEDを消灯のまま維持すること。NVSが未作成、不正または回復を必要とする場合は既定の小音量とし、NVS全消去を伴う回復は確定音の後に行うこと。BMP581起動完了後は、100 %を始点として選択されたライフサイクル表示へ移行すること。
@@ -64,7 +64,7 @@ BMP581の気圧とICM-42688P-HXYの姿勢補正済み鉛直加速度から高度
 - LEDはLowで点灯、Highで消灯するものとして制御すること。
 - GPIO43のROM起動ログによる一時的な黄LED点滅は許容し、アプリ初期化後はUART0として使用しないこと。
 
-`PIN_PWR_HOLD` をLowにしてもMCUが動作を継続する場合は、ブザーとBLEを停止した安全停止状態を維持する。安全停止loopをTask Watchdogの監視対象とし、GPIO48のlevel wakeまたは1秒timeoutで起床して給餌する。SW1が押されたままSAFE_STOPへ入った場合はlow-level wakeで解放を待ち、解放確認後はhigh-level wakeで次の押下を待つ。30 msのdebounceおよび`POWER_ON_HOLD_MS`長押し判定中だけ10 ms周期とし、その間だけLight-sleep禁止lockを取得する。GPIO wakeを初期化できない場合は10 ms pollingへfallbackする。同じ5分window内の再発回数は解除せず、再度Watchdog resetしても通常動作へ自動復帰させないこと。SW1を一度解放した後、`POWER_ON_HOLD_MS`長押しした場合は電源ON要求と解釈し、復帰回数を解除して緑LEDを0→100 %で増光し、S/Wリセットを行ってBOOT状態に遷移すること。
+`PIN_PWR_HOLD` をLowにしてもMCUが動作を継続する場合は、ブザーとBLEを停止した安全停止状態を維持する。安全停止loopをTask Watchdogの監視対象とし、GPIO48のlevel wakeまたは1秒timeoutで起床して給餌する。SW1が押されたままSAFE_STOPへ入った場合はlow-level wakeで解放を待ち、解放確認後はhigh-level wakeで次の押下を待つ。30 msのdebounceおよび`POWER_ON_HOLD_MS`長押し判定中だけ10 ms周期とし、その間だけLight-sleep禁止lockを取得する。GPIO wakeを初期化できない場合は10 ms pollingへfallbackする。同じ5分window内の再発回数は解除せず、再度Watchdog resetしても通常動作へ自動復帰させないこと。SW1を一度解放した後、`POWER_ON_HOLD_MS`長押しした場合は電源ON要求と解釈し、緑LEDを0→100 %で増光し、長押し成立時に電源保持をHighへ戻し、復帰回数を解除してRTC起動確認記録を設定し、S/Wリセットを行ってBOOT状態に遷移すること。成立後はSW1を離しても起動を継続する。再起動中の短い消灯は許容するが、再起動後は緑LEDを100 %にして初期化へ進む。電源保持または記録設定に失敗した場合は再起動せず、SAFE_STOPで解放後の再操作を待つ。
 
 #### 電源ライフサイクル
 
@@ -78,6 +78,7 @@ stateDiagram-v2
     BOOT --> POWER_ON_WAIT: app_main開始<br/>PWR_HOLD=High
     BOOT --> INITIALIZING: OTA初回boot<br/>PENDING_VERIFY
     BOOT --> INITIALIZING: 最初のTask/Interrupt WDT<br/>自動復帰
+    BOOT --> INITIALIZING: SAFE_STOP_RESUME<br/>起動確認記録を一度だけ消費
     BOOT --> RECOVERY: SW2+SW3を<br/>30 ms + 2秒継続
     POWER_ON_WAIT --> INITIALIZING: SW1を1秒長押し
     POWER_ON_WAIT --> OFF: 規定時間前にSW1を解放<br/>給電消失
@@ -112,7 +113,7 @@ stateDiagram-v2
 
 `ACTIVE`または`FATAL`からは、起動後にSW1の解放を一度確認し、その後の1秒長押しを検出した場合に`SHUTTING_DOWN`へ遷移する。加えて`ACTIVE`では、`STATIONARY`継続による自動電源OFF条件が成立した場合にも同じ遷移を行う。`SHUTTING_DOWN`へ遷移した時点で15秒の終了期限を開始し、通常のバリオ音を停止して新規BLE送信を禁止し、Event Groupへ停止要求を設定する。system task以外の起動済みworkerからのack、および既に処理を開始している永続化workerの完了を待つ。未保存のRAM上のパラメータを暗黙に保存せず、USB hostが所有するFAT領域へアクセスしない。期限前にすべての終了処理が完了した場合は終了サウンドを鳴らし、その再生完了後に`PIN_PWR_HOLD`をLowへ変更する。終了期限に達した場合は、SW1の状態、ack、書き込み、保存および終了サウンドの開始・再生状態にかかわらず、終了サウンドを開始または継続せず、直ちに`PIN_PWR_HOLD`をLowへ変更する。
 
-`POWER_ON_WAIT`で規定時間前にSW1を解放した場合、および`SHUTTING_DOWN`で終了処理を完了した場合は、MSCのwrite sessionが終了してpending writeが0であることを確認し、アプリケーション側TinyUSB taskとUSB PHYを停止してから`PIN_PWR_HOLD`をLowへ変更する。TinyUSB停止に失敗しても電源保持解除は行うがLight-sleepは禁止する。給電が失われた場合は`OFF`へ遷移し、USBなどの外部給電によってMCUが動作を継続する場合は`SAFE_STOP`へ遷移する。この分岐は電源保持解除後の実際の給電状態によって決まり、`PIN_PWR_EXT`の値を理由に電源保持解除を省略してはならない。USB給電中もSAFE_STOPではアプリケーションのCDCとMSCを切断するが、ROM USB Serial/JTAGは別経路であり停止対象外とする。`SAFE_STOP`ではSW1の解放確認後に`POWER_ON_HOLD_MS`長押しを検出した場合だけ電源ON要求と解釈し、復帰回数を解除してS/Wリセットを行い`BOOT`へ遷移する。5分window内の2回目以降のWatchdog resetは自動復帰条件ではない。全電源が失われた場合は`OFF`へ遷移する。
+`POWER_ON_WAIT`で規定時間前にSW1を解放した場合、および`SHUTTING_DOWN`で終了処理を完了した場合は、MSCのwrite sessionが終了してpending writeが0であることを確認し、アプリケーション側TinyUSB taskとUSB PHYを停止してから`PIN_PWR_HOLD`をLowへ変更する。TinyUSB停止に失敗しても電源保持解除は行うがLight-sleepは禁止する。給電が失われた場合は`OFF`へ遷移し、USBなどの外部給電によってMCUが動作を継続する場合は`SAFE_STOP`へ遷移する。この分岐は電源保持解除後の実際の給電状態によって決まり、`PIN_PWR_EXT`の値を理由に電源保持解除を省略してはならない。USB給電中もSAFE_STOPではアプリケーションのCDCとMSCを切断するが、ROM USB Serial/JTAGは別経路であり停止対象外とする。`SAFE_STOP`ではSW1の解放確認後に`POWER_ON_HOLD_MS`長押しを検出した場合だけ電源ON要求と解釈し、長押し成立時に電源保持をHighへ戻し、復帰回数を解除してRTC起動確認記録を設定し、S/Wリセットを行い`BOOT`へ遷移する。`ESP_RST_SW`、直前SAFE_STOP、有効な起動確認記録が揃った場合だけ`SAFE_STOP_RESUME`として再度の長押し判定を省略する。記録は毎bootで消去し、OTA pending-verifyを優先する。5分window内の2回目以降のWatchdog resetは自動復帰条件ではない。全電源が失われた場合は`OFF`へ遷移する。
 
 #### LED表示
 
@@ -130,7 +131,7 @@ stateDiagram-v2
 | `ACTIVE` | 原則、点灯 | 原則消灯 | UIアプリケーション仕様によって制御される |
 | `FATAL` | 「LED（FATAL中）」の詳細表による | 「LED（FATAL中）」の詳細表による | 致命的エラーの種別を詳細表の表示で示す |
 | `SHUTTING_DOWN` | 消灯 | 消灯 | 1秒の長押し成立時点で両LEDを消灯し、終了処理中も消灯を維持する |
-| `SAFE_STOP` | 通常は消灯。SW1電源ON要求中は0→100 % | 消灯 | SW1解放確認後の1秒長押しで緑LEDを増光し、S/Wリセットする |
+| `SAFE_STOP` | 通常は消灯。SW1電源ON要求中は0→100 % | 消灯 | SW1解放確認後の1秒長押しで増光し、起動確認をRTCへ記録してS/Wリセットする。再起動中の短い消灯後は100 %へ戻し、再増光・追加長押しは行わない |
 
 `BOOT`から`POWER_ON_WAIT`へ遷移してLED GPIOの制御を開始する。`POWER_ON_WAIT`から`INITIALIZING`へ遷移した時点では緑LEDの100 %を保持し、BMP581起動完了前に消灯を挟まない。BMP581起動完了を最初に観測した10 ms周期をLED位相0 msとし、IMU初期化・較正中なら100 %からホタル点滅の減光を開始する。
 
@@ -142,7 +143,7 @@ SW1の1秒長押し成立直後、またはOTA pending-verify起動で緑LEDを1
 
 現在音量は`POWER_ON_WAIT`と並行して専用NVSから復元し、SW1短押しで更新する消音・小・中・大の4段階とする。小・中・大はそれぞれPAM8904Eの1倍・2倍・3倍モードとし、消音では起動サウンドを鳴らさず、待ち時間を追加せず再生完了として扱う。NVS未作成、不正、読込み失敗または回復要求では既定の小音量を使う。通常の音声taskは未起動であるため、起動サウンドとリフト音、シンク音または予測ブザーを同時に出力してはならない。
 
-起動サウンドはセンサー初期化より前に再生するため、その後BMP581初期化失敗または必須task生成失敗で`FATAL`へ遷移する場合も再生済みとなる。`ACTIVE`移行後のBMP581再検出または再初期化では再生しない。`SAFE_STOP`からSW1解放確認後の1秒長押しでS/Wリセットした場合は新しい起動として再生する。
+起動サウンドはセンサー初期化より前に再生するため、その後BMP581初期化失敗または必須task生成失敗で`FATAL`へ遷移する場合も再生済みとなる。`ACTIVE`移行後のBMP581再検出または再初期化では再生しない。`SAFE_STOP`からSW1解放確認後の1秒長押しでS/Wリセットした場合は、起動確認を引き継いだ新しい起動として1回だけ再生する。
 
 起動サウンドは同期再生し、完了後にブザーをshutdown状態へ戻す。音声初期化または出力失敗はfatalとせず、app resources生成後に警告を診断して起動を継続する。
 
@@ -780,7 +781,7 @@ typedef struct {
 
 1. `PIN_PWR_HOLD`をHighにし、安全GPIO、LEDおよびブザーを安全な初期状態へ設定する。
 2. 実行中partitionのPENDING_VERIFY判定と起動Watchdog登録後、PENDING_VERIFYを含む全bootでSW2+SW3を30 ms + 2秒確認する。成立時は通常初期化やOTA確認を開始せずMSCリカバリーへ入り、成立しない場合にboard identityを読込み、core0に一回限りの`startup_prep` taskを開始してブザー用LEDCを無音状態で初期化し、専用NVSの音量設定を読み込む。
-3. 実行中partitionが`ESP_OTA_IMG_PENDING_VERIFY`の場合、またはRTC記録が正常な最初のTask/Interrupt WDT再起動の場合は`POWER_ON_WAIT`を省略して緑LEDを100 %にする。それ以外はCPU0でSW1を10 ms周期、30 ms継続の条件で判定し、`POWER_ON_HOLD_MS`の連続押下成立まで緑LEDを0→100 %で増光する。SW3単独では設定FATをformatしない。規定時間前にSW1を離した場合は`startup_prep`完了後に電源保持を解除し、給電が残る場合は`SAFE_STOP`へ入る。SW1確認成立時はWatchdog復帰回数を解除する。
+3. 実行中partitionが`ESP_OTA_IMG_PENDING_VERIFY`の場合、またはRTC記録が正常な最初のTask/Interrupt WDT再起動の場合、またはソフトウェアリセット・直前SAFE_STOP・有効なRTC起動確認記録が揃った`SAFE_STOP_RESUME`の場合は`POWER_ON_WAIT`を省略して緑LEDを100 %にする。それ以外はCPU0でSW1を10 ms周期、30 ms継続の条件で判定し、`POWER_ON_HOLD_MS`の連続押下成立まで緑LEDを0→100 %で増光する。SW3単独では設定FATをformatしない。規定時間前にSW1を離した場合は`startup_prep`完了後に電源保持を解除し、給電が残る場合は`SAFE_STOP`へ入る。SW1確認成立時はWatchdog復帰回数を解除する。SAFE_STOPの起動確認記録は毎bootで消費・消去し、OTA pending-verifyの判定を優先する。`DIAG STATUS`のWATCHDOG欄には`reset=SOFTWARE action=SAFE_STOP_RESUME previous_stage=SAFE_STOP`を表示する。
 4. `startup_prep`完了後、保存音量または既定小音量で起動サウンドを同期再生する。NVSが全消去を必要とする場合は起動サウンド後に消去して1回だけ再初期化する。起動時のスイッチ操作を理由に専用スイッチ設定を消去しない。緑LEDは100 %を維持する。
 5. ボード設定を検証し、診断カウンタと単一テーブルのパラメータ既定値を準備する。ADC分圧定数、ICM-42688P-HXYの固定アドレス、識別値、I2C速度、ODRおよびrangeが本書の確定値と一致しない場合は該当機能を無効として診断へ示す。
 6. 最大80 MHz、最小20 MHz、Light-sleep許可でPMを初期化し、通常動作用Light-sleep禁止lockを取得する。VBUSがHighならUSB給電用80 MHz lockもTinyUSB起動前に取得する。初期化またはlock生成に失敗した場合は80 MHz固定・Light-sleep無効へ戻し、主要機能を継続する。

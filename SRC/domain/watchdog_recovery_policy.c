@@ -3,6 +3,42 @@
 #include <stddef.h>
 #include <string.h>
 
+#define SAFE_STOP_RESUME_MAGIC UINT32_C(0x53535251)
+#define SAFE_STOP_RESUME_VERSION UINT32_C(1)
+
+void watchdog_safe_stop_resume_arm(watchdog_safe_stop_resume_record_t *record) {
+    if (record == NULL) {
+        return;
+    }
+    record->magic = 0U;
+    record->version = SAFE_STOP_RESUME_VERSION;
+    record->version_inverse = ~SAFE_STOP_RESUME_VERSION;
+    record->magic_inverse = ~SAFE_STOP_RESUME_MAGIC;
+    record->magic = SAFE_STOP_RESUME_MAGIC;
+}
+
+watchdog_boot_action_t watchdog_safe_stop_resume_consume(
+    watchdog_safe_stop_resume_record_t *record,
+    watchdog_reset_kind_t reset_kind, watchdog_stage_t previous_stage,
+    watchdog_boot_action_t default_action) {
+    bool valid = record != NULL &&
+                 record->magic == SAFE_STOP_RESUME_MAGIC &&
+                 record->magic_inverse == ~SAFE_STOP_RESUME_MAGIC &&
+                 record->version == SAFE_STOP_RESUME_VERSION &&
+                 record->version_inverse == ~SAFE_STOP_RESUME_VERSION;
+
+    /* Even a rejected or OTA-superseded request must never survive this boot. */
+    if (record != NULL) {
+        memset(record, 0, sizeof(*record));
+    }
+    if (valid && reset_kind == WATCHDOG_RESET_SOFTWARE &&
+        previous_stage == WATCHDOG_STAGE_SAFE_STOP &&
+        default_action == WATCHDOG_BOOT_REQUIRE_SW1) {
+        return WATCHDOG_BOOT_SAFE_STOP_RESUME;
+    }
+    return default_action;
+}
+
 static uint32_t checksum_mix(uint32_t checksum, uint32_t value) {
     checksum ^= value;
     checksum *= UINT32_C(16777619);
@@ -173,6 +209,8 @@ const char *watchdog_boot_action_name(watchdog_boot_action_t action) {
             return "OTA_CONFIRMATION";
         case WATCHDOG_BOOT_AUTO_RECOVER:
             return "AUTO_RECOVER";
+        case WATCHDOG_BOOT_SAFE_STOP_RESUME:
+            return "SAFE_STOP_RESUME";
         case WATCHDOG_BOOT_REQUIRE_SW1:
         default:
             return "REQUIRE_SW1";
