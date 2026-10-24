@@ -75,6 +75,10 @@ run_host_c_tests() (
     compile_and_run test_vario_audio \
         -I SRC tests/test_vario_audio.c SRC/domain/app_config.c \
         SRC/domain/vario_audio.c -lm
+    compile_and_run test_audio_simulation \
+        -I SRC tests/test_audio_simulation.c SRC/domain/app_config.c \
+        SRC/domain/vario_audio.c SRC/domain/audio_simulation.c \
+        SRC/domain/console_line_reader.c -lm
     compile_and_run test_system_policy \
         -I SRC tests/test_system_policy.c SRC/domain/system_policy.c
     compile_and_run test_imu_calibration_controller \

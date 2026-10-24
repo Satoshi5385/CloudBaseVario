@@ -144,6 +144,11 @@
     .field.supplemented { border-color: #e5b85c; background: #fffaf0; }
     .field-title { display: block; font-weight: 800; }
     .field-key { display: block; margin-top: 1px; color: #708087; font: .76rem Consolas, monospace; overflow-wrap: anywhere; }
+    .simulation-controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 16px 0; }
+    .simulation-controls label { display: flex; gap: 8px; align-items: center; }
+    .simulation-controls input[type="number"] { width: 100px; }
+    .simulation-controls input[type="range"] { width: min(280px, 60vw); }
+    .simulation-feedback { white-space: pre-line; color: var(--muted); font-variant-numeric: tabular-nums; }
     .field-description { margin-top: 5px; color: var(--muted); font-size: .84rem; }
     .control { min-width: 0; }
     .input-row { display: flex; align-items: center; gap: 7px; }
@@ -204,7 +209,7 @@
   <main class="page">
     <header>
       <h1>setting.json エディター</h1>
-      <p class="lead">CloudBaseVarioの設定を、項目の意味・範囲・単位を確認しながら編集します。外部通信は行いません。</p>
+      <p class="lead">CloudBaseVarioの設定を、項目の意味・範囲・単位を確認しながら編集します。設定編集はオフラインで利用できます。本体での試聴時だけUSB通信を行います。</p>
     </header>
 
     <div class="toolbar">
@@ -247,6 +252,27 @@
         <div id="profileFields"></div>
       </section>
 
+      <section id="audioSimulation" class="section" aria-labelledby="simulationTitle">
+        <h2 id="simulationTitle">本体で試聴</h2>
+        <p>選択中セットの未保存の編集値をUSB接続した本体で再生します。試聴中は通常のバリオ音を停止し、終了すると通常動作へ戻ります。本体の設定は変更しません。</p>
+        <div class="toolbar">
+          <button id="simConnect" class="button" type="button">USB接続</button>
+          <button id="simDisconnect" class="button" type="button" disabled>切断</button>
+          <button id="simStart" class="button primary" type="button" disabled>試聴開始</button>
+          <button id="simStop" class="button" type="button" disabled>試聴停止</button>
+        </div>
+        <div class="simulation-controls">
+          <label>昇降率 <input id="simRate" type="number" min="-15" max="15" step="0.01" value="0" aria-label="試聴昇降率 m/s"> m/s</label>
+          <input id="simRateSlider" type="range" min="-15" max="15" step="0.01" value="0" aria-label="試聴昇降率スライダー">
+          <label>音量 <select id="simVolume"><option value="0">消音</option><option value="1" selected>小</option><option value="2">中</option><option value="3">大</option></select></label>
+          <label><input id="simSink" type="checkbox" checked>シンク音ON</label>
+          <label><input id="simStationary" type="checkbox">仮想静止状態</label>
+        </div>
+        <p id="simStatus" role="status" aria-live="polite">未接続</p>
+        <div id="simFeedback" class="simulation-feedback"></div>
+        <p class="field-description">本体スイッチ操作・USB切断・ページ非表示・設定ファイル切替で試聴を終了します。別のシリアルモニターは閉じてから接続してください。</p>
+      </section>
+
       <section id="validationSection" class="section" hidden>
         <h2>修正が必要な項目</h2>
         <ul id="validationList" class="validation-list"></ul>
@@ -275,6 +301,211 @@
       </div>
     </div>
   </dialog>
+
+  <script id="audioSimTransport">
+  "use strict";
+  // Self-contained Web Serial transport and latest-value session scheduler.
+  class WebSerialAudioSimTransport {
+    constructor() { this.port = null; this.reader = null; this.writer = null; this.closing = false; }
+    async open() {
+      this.port = await navigator.serial.requestPort();
+      try {
+        await this.port.open({baudRate:115200});
+        await this.port.setSignals({dataTerminalReady:true});
+        this.writer = this.port.writable.getWriter();
+        this.reader = this.port.readable.getReader();
+        this.readTask = this.read();
+      } catch (error) { await this.close(); throw error; }
+    }
+    async read() {
+      const decoder = new TextDecoder();
+      let text = "";
+      let dropping = false;
+      try {
+        while (!this.closing) {
+          const {value, done} = await this.reader.read();
+          if (done) break;
+          for (const character of decoder.decode(value, {stream:true})) {
+            if (character === "\n" || character === "\r") {
+              if (!dropping && text) this.onLine?.(text);
+              text = ""; dropping = false;
+            } else if (!dropping) {
+              text += character;
+              if (text.length > 4096) { text = ""; dropping = true; }
+            }
+          }
+        }
+        if (!this.closing) this.onError?.(new Error("USB接続が終了しました。"));
+      } catch (error) { if (!this.closing) this.onError?.(error); }
+      finally { this.reader.releaseLock(); this.reader = null; }
+    }
+    async write(text) { await this.writer.write(new TextEncoder().encode(text)); }
+    async close() {
+      if (this.closeTask) return this.closeTask;
+      this.closing = true;
+      this.closeTask = (async () => {
+        try { if (this.port) await this.port.setSignals({dataTerminalReady:false}); } catch (_) {}
+        try { if (this.reader) await this.reader.cancel(); } catch (_) {}
+        try { await this.readTask; } catch (_) {}
+        const writer = this.writer; this.writer = null;
+        try { if (writer) await writer.close(); } catch (_) {}
+        finally { try { writer?.releaseLock(); } catch (_) {} }
+        try { if (this.port) await this.port.close(); } catch (_) {}
+      })();
+      return this.closeTask;
+    }
+  }
+
+  class AudioSimClient {
+    constructor(transport, onChange, {now = () => performance.now(), autoPump = true} = {}) {
+      this.transport = transport; this.onChange = onChange; this.now = now; this.autoPump = autoPump;
+      this.connected = false; this.running = false; this.session = 0; this.id = 0;
+      this.pending = null; this.stopping = null; this.snapshot = null; this.valid = false;
+      this.appliedSignature = ""; this.paused = false; this.message = "未接続"; this.feedback = {};
+      transport.onLine = line => this.receive(line);
+      transport.onError = error => this.fail(error);
+    }
+    changed() { this.onChange?.(this); }
+    signature(snapshot) {
+      return JSON.stringify([snapshot.profileNumber, snapshot.parameters, snapshot.volume, snapshot.sink_enabled, snapshot.stationary]);
+    }
+    setSnapshot(snapshot) {
+      this.valid = snapshot !== null;
+      if (snapshot) {
+        const signature = this.signature(snapshot);
+        if (!this.snapshot || signature !== this.signature(this.snapshot) || this.paused || this.wasInvalid) this.configDue = this.now() + 200;
+        this.snapshot = structuredClone(snapshot);
+      }
+      this.wasInvalid = !snapshot;
+      this.changed();
+    }
+    fields(snapshot) {
+      return {...snapshot.parameters, climb_rate_mps:snapshot.climb_rate_mps, volume:snapshot.volume,
+        sink_enabled:snapshot.sink_enabled, stationary:snapshot.stationary};
+    }
+    async connect() {
+      this.message = "接続中…"; this.changed();
+      try {
+        await this.transport.open();
+        const reply = await this.request("HELLO", {version:1});
+        if (reply.version !== "1") throw new Error("このファームウェアは試聴機能に対応していません。");
+        this.connected = true; this.message = "接続済み・停止中（通常動作）";
+        if (this.autoPump) this.timer = setInterval(() => { void this.pump(); }, 25);
+        this.changed();
+      } catch (error) { this.fail(error); throw error; }
+    }
+    request(command, fields = {}) {
+      if (this.pending) return Promise.reject(new Error("通信処理が重複しました。"));
+      const id = ++this.id;
+      const suffix = Object.entries(fields).map(([key,value]) => `${key}=${value}`).join(" ");
+      const line = `AUDIO_SIM ${id} ${command}${suffix ? " " + suffix : ""}`;
+      if (new TextEncoder().encode(line).length > 2048) return Promise.reject(new Error("試聴設定が通信サイズ上限を超えています。"));
+      const promise = new Promise((resolve,reject) => {
+        const timeout = setTimeout(() => {
+          if (this.pending?.id === id) { this.pending = null; reject(new Error("本体の応答が1秒以内に届きませんでした。")); }
+        }, 1000);
+        this.pending = {id, command, resolve, reject, timeout};
+        Promise.resolve(this.transport.write(line + "\n")).catch(error => {
+          if (this.pending?.id === id) { clearTimeout(timeout); this.pending = null; reject(error); }
+        });
+      });
+      if (this.pending) this.pending.promise = promise;
+      this.changed();
+      return promise;
+    }
+    receive(line) {
+      const pending = this.pending;
+      if (!pending) return;
+      if (pending.command === "HELLO" && /^ERR (UNKNOWN_COMMAND|LINE_TOO_LONG)/.test(line)) {
+        clearTimeout(pending.timeout); this.pending = null;
+        pending.reject(new Error("このファームウェアは試聴機能に対応していません。")); return;
+      }
+      const match = /^AUDIO_SIM (\d+) (OK|ERR)(?: (.*))?$/.exec(line);
+      if (!match || (Number(match[1]) !== pending.id && Number(match[1]) !== 0)) return;
+      const fields = Object.fromEntries((match[3] || "").split(" ").filter(Boolean).map(item => {
+        const at = item.indexOf("="); return [item.slice(0,at),item.slice(at+1)];
+      }));
+      clearTimeout(pending.timeout); this.pending = null;
+      if (match[2] === "ERR" && !(fields.error === "SESSION" && fields.state === "IDLE" && !["START","HELLO"].includes(pending.command))) pending.reject(new Error(`本体が試聴指示を拒否しました: ${fields.error || "通信エラー"} (${fields.reason || "-"})`));
+      else pending.resolve(fields);
+    }
+    reasonText(reason) {
+      return {NONE:"停止", STOP:"停止操作", DISCONNECTED:"USB切断", TIMEOUT:"通信期限切れ", SWITCH:"本体スイッチ操作", STORAGE:"MSC書込み", SHUTDOWN:"電源OFF処理", FATAL:"本体異常", STARTUP:"起動処理", OUTPUT_ERROR:"音声出力エラー"}[reason] || reason;
+    }
+    accept(reply) {
+      this.feedback = reply;
+      if (reply.state === "IDLE" && this.running) {
+        this.running = false; this.session = 0; this.message = `試聴終了: ${this.reasonText(reply.reason)}（通常動作）`;
+      } else if (this.running) {
+        this.message = reply.state === "PAUSED" ? "入力を修正するまで無音で一時停止中" : "本体で試聴中";
+      }
+      this.changed();
+    }
+    async start() {
+      if (!this.connected || this.pending || this.stopping || !this.valid || this.running) return;
+      const sent = structuredClone(this.snapshot);
+      this.startPending = true;
+      this.startDone = new Promise(resolve => { this.completeStart = resolve; });
+      this.running = true; this.message = "試聴を開始中…"; this.changed();
+      try {
+        const reply = await this.request("START", this.fields(sent));
+        if (!Number.isInteger(Number(reply.session)) || Number(reply.session) <= 0 || reply.state !== "PLAYING") throw new Error("本体の開始応答が不正です。");
+        this.session = Number(reply.session); this.appliedSignature = this.signature(sent);
+        this.lastRate = sent.climb_rate_mps; this.lastInput = this.now(); this.lastPing = this.now();
+        this.paused = false; this.accept(reply);
+      } catch (error) { this.fail(error); }
+      finally { this.startPending = false; this.completeStart(); }
+    }
+    async pump() {
+      if (!this.connected || !this.running || !this.session || this.pending || this.stopping) return;
+      let command = ""; let fields = {session:this.session}; let sent = null;
+      if (!this.valid && !this.paused) command = "PAUSE";
+      else if (this.valid && (this.paused || this.signature(this.snapshot) !== this.appliedSignature) && this.now() >= this.configDue) {
+        command = "CONFIG"; sent = structuredClone(this.snapshot); fields = {...fields,...this.fields(sent)};
+      } else if (this.now() - this.lastPing >= 250) command = "PING";
+      else if (this.valid && !this.paused && this.snapshot.climb_rate_mps !== this.lastRate && this.now() - this.lastInput >= 100) {
+        command = "INPUT"; fields.climb_rate_mps = this.snapshot.climb_rate_mps;
+      }
+      if (!command) return;
+      try {
+        const reply = await this.request(command, fields);
+        if (command === "PAUSE") this.paused = true;
+        if (command === "CONFIG") { this.appliedSignature = this.signature(sent); this.lastRate = sent.climb_rate_mps; this.lastInput = this.now(); this.paused = false; }
+        if (command === "INPUT") { this.lastRate = fields.climb_rate_mps; this.lastInput = this.now(); }
+        if (command === "PING") this.lastPing = this.now();
+        this.accept(reply);
+      } catch (error) { this.fail(error); }
+    }
+    stop(reason = "停止しました") {
+      if (this.stopping) return this.stopping;
+      this.running = false; this.message = reason; this.changed();
+      this.stopping = (async () => {
+        await Promise.resolve();
+        try {
+          if (this.startPending) await this.startDone;
+          if (this.pending) await this.pending.promise;
+          if (this.connected && this.session) this.accept(await this.request("STOP", {session:this.session}));
+          this.session = 0; this.paused = false;
+        } catch (error) { this.fail(error); }
+        finally { this.stopping = null; this.changed(); }
+      })();
+      return this.stopping;
+    }
+    async disconnect() {
+      this.disconnecting = true;
+      await this.stop("切断しました（通常動作）");
+      this.connected = false; this.session = 0; clearInterval(this.timer);
+      await this.transport.close(); this.changed();
+    }
+    fail(error) {
+      if (this.disconnecting) return;
+      if (this.pending) { clearTimeout(this.pending.timeout); this.pending.reject(error); this.pending = null; }
+      this.connected = false; this.running = false; this.session = 0;
+      this.message = `試聴エラー: ${error.message || error}`; clearInterval(this.timer);
+      void this.transport.close(); this.changed();
+    }
+  }
+  </script>
 
   <script>
   "use strict";
@@ -884,6 +1115,7 @@
   }
 
   function resetLoadedFile() {
+    void audioSimClient?.stop("ファイル操作のため終了しました（通常動作）");
     closeMigrationDialog();
     fileHandle = null;
     originalFileState = null;
@@ -912,6 +1144,7 @@
     closeMigrationDialog();
     fileHandle = null;
     originalFileState = null;
+    void audioSimClient?.stop("ファイル操作のため終了しました（通常動作）");
     documentModel = defaultDocument();
     activeProfileNumber = 1;
     migration = createMigrationState();
@@ -949,9 +1182,11 @@
     elements.addProfileButton.disabled = errors.length > 0 || documentModel.vario_parameter_sets.length >= 5;
     elements.deleteProfileButton.disabled = errors.length > 0 || documentModel.vario_parameter_sets.length <= 1;
     elements.saveButton.disabled = !dirty || errors.length > 0 || (migration.required && !migration.confirmed);
+    refreshAudioSimulation();
   }
 
   async function loadFromHandle(handle) {
+    await audioSimClient?.stop("ファイル操作のため終了しました（通常動作）");
     const file = await handle.getFile();
     if (file.name !== "setting.json") throw new Error("ファイル名がsetting.jsonではありません。");
     if (file.size === 0) throw new Error("setting.jsonが空です。");
@@ -1122,6 +1357,58 @@
     elements.unsupported.hidden = false; elements.newButton.disabled = true;
   }
 
+  let audioSimClient = null;
+  let simulationConnecting = false;
+  const simElements = Object.fromEntries(["simConnect","simDisconnect","simStart","simStop","simRate","simRateSlider","simVolume","simSink","simStationary","simStatus","simFeedback"].map(id => [id,document.getElementById(id)]));
+  const simSupported = typeof navigator !== "undefined" && "serial" in navigator && window.isSecureContext;
+  function simulationSnapshot() {
+    const profile = documentModel && currentProfile();
+    if (!profile || (migration.required && !migration.confirmed)) return null;
+    const prefix = `vario_parameter_sets[${activeProfileNumber}].parameters.`;
+    if ([...invalidInputs.keys()].some(path => path.startsWith(prefix))) return null;
+    if (PROFILE_KEYS.some(key => scalarError(key, profile.parameters[key])) || validateRelations(profile.parameters).length) return null;
+    const rateText = simElements.simRate.value;
+    const rate = Number(rateText);
+    if (!rateText.trim() || !Number.isFinite(rate) || rate < -15 || rate > 15) return null;
+    return {profileNumber:activeProfileNumber, parameters:Object.fromEntries(PROFILE_KEYS.map(key => [key,profile.parameters[key]])),
+      climb_rate_mps:rate, volume:Number(simElements.simVolume.value), sink_enabled:simElements.simSink.checked, stationary:simElements.simStationary.checked};
+  }
+  function renderAudioSimulation() {
+    const client = audioSimClient;
+    simElements.simConnect.disabled = !simSupported || simulationConnecting || Boolean(client?.connected);
+    simElements.simDisconnect.disabled = !client?.connected;
+    simElements.simStart.disabled = !client?.connected || client.running || Boolean(client.pending) || Boolean(client.stopping) || !simulationSnapshot();
+    simElements.simStop.disabled = !client?.running && !client?.session;
+    simElements.simStatus.textContent = !simSupported ? "本体の試聴にはWeb Serialに対応したWindows版Edge／Chromeで開いてください。設定編集は引き続き利用できます。" : client?.message || "未接続";
+    const feedback = client?.feedback;
+    simElements.simFeedback.textContent = feedback?.mode !== undefined && feedback.state !== "IDLE"
+      ? `試聴適用状態: ${["無音","リフト","シンク","予測ブザー"][Number(feedback.mode)] || "無音"} ／ ${feedback.sounding === "1" ? "鳴動" : "無音"} ／ ${feedback.frequency_hz} Hz\n音響用平均昇降率: ${feedback.average_mps} m/s ／ ${feedback.applied_revision === feedback.revision ? "設定反映済み" : "設定反映待ち"}` : "";
+  }
+  function refreshAudioSimulation() {
+    audioSimClient?.setSnapshot(simulationSnapshot());
+    renderAudioSimulation();
+  }
+  simElements.simConnect.addEventListener("click", async () => {
+    simulationConnecting = true; renderAudioSimulation();
+    audioSimClient = new AudioSimClient(new WebSerialAudioSimTransport(), renderAudioSimulation);
+    refreshAudioSimulation();
+    try { await audioSimClient.connect(); } catch (_) {}
+    finally { simulationConnecting = false; renderAudioSimulation(); }
+  });
+  simElements.simDisconnect.addEventListener("click", () => { void audioSimClient?.disconnect(); });
+  simElements.simStart.addEventListener("click", () => { refreshAudioSimulation(); void audioSimClient?.start(); });
+  simElements.simStop.addEventListener("click", () => { void audioSimClient?.stop("停止しました（通常動作）"); });
+  simElements.simRate.addEventListener("input", () => {
+    const rate = Number(simElements.simRate.value);
+    if (simElements.simRate.value && Number.isFinite(rate) && rate >= -15 && rate <= 15) simElements.simRateSlider.value = rate;
+    refreshAudioSimulation();
+  });
+  simElements.simRateSlider.addEventListener("input", () => { simElements.simRate.value = simElements.simRateSlider.value; refreshAudioSimulation(); });
+  for (const id of ["simVolume","simSink","simStationary"]) simElements[id].addEventListener("change", refreshAudioSimulation);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) void audioSimClient?.stop("ページ非表示のため終了しました（通常動作）"); });
+  window.addEventListener("pagehide", () => { void audioSimClient?.disconnect(); });
+  renderAudioSimulation();
+
   // No external test file is required; this hook only exposes pure validation and rendering to local browser tests.
   window.settingEditorTest = {
     importSettingText,
@@ -1166,6 +1453,8 @@
       };
     },
     snapshot() { return deepClone(documentModel); },
+    simulationSnapshot,
+    simulationClient: () => audioSimClient,
     specs: SPECS
   };
   </script>

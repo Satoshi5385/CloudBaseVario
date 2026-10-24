@@ -21,6 +21,11 @@ jobs:
         shell: bash
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      - name: Set up Node for inline browser tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Run Python tests
         run: bash ci/run_ci.sh python-tests
 

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "freertos/semphr.h"
+#include "app/audio_sim_service.h"
 
 #define AUDIO_QUEUE_LENGTH ((UBaseType_t) 1U)
 #define BUTTON_SOUND_QUEUE_LENGTH ((UBaseType_t) 1U)
@@ -82,6 +83,7 @@ static void app_resources_release_partial(void) {
 }
 
 esp_err_t app_resources_init(void) {
+    app_audio_sim_init();
     memset(&latest_vario, 0, sizeof(latest_vario));
     memset(&latest_gps, 0, sizeof(latest_gps));
     __atomic_store_n(&latest_gps_fix_valid, false, __ATOMIC_RELAXED);

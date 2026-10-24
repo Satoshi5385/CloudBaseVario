@@ -13,6 +13,8 @@
 #include <sys/stat.h>
 
 #include "app/app_resources.h"
+#include "app/audio_sim_service.h"
+#include "domain/console_line_reader.h"
 #include "app/app_tasks.h"
 #include "domain/app_config.h"
 #include "domain/app_types.h"
@@ -1825,6 +1827,9 @@ static bool system_sound_abort_requested(EventBits_t abort_mask) {
         bits = xEventGroupGetBits(event_group);
     }
 
+    if ((abort_mask & APP_EVENT_STOP_REQUEST) != 0U && app_audio_sim_active()) {
+        return true;
+    }
     return (bits & abort_mask) != 0U;
 }
 
@@ -1983,6 +1988,7 @@ void app_audio_worker_task(void *context) {
     bool config_revision_valid = false;
     bool watchdog_registered = false;
     bool storage_quiesced = false;
+    bool simulation_was_active = false;
 
     (void) context;
     ESP_LOGI(TAG, "audio_task started on core %d", xPortGetCoreID());
@@ -1997,6 +2003,7 @@ void app_audio_worker_task(void *context) {
             EventGroupHandle_t event_group = app_resources_event_group();
             system_sound_result_t sound_result = SYSTEM_SOUND_ABORTED;
 
+            app_audio_sim_end(AUDIO_SIM_END_SHUTDOWN);
             audio_output_shutdown();
             if (event_group != NULL) {
                 (void) xEventGroupSetBits(
@@ -2041,6 +2048,7 @@ void app_audio_worker_task(void *context) {
             return;
         }
         if (app_fatal_state()) {
+            app_audio_sim_end(AUDIO_SIM_END_FATAL);
             audio_output_shutdown();
             unregister_critical_watchdog(WATCHDOG_ACTOR_AUDIO,
                                          &watchdog_registered);
@@ -2055,6 +2063,7 @@ void app_audio_worker_task(void *context) {
                  APP_EVENT_STORAGE_MODE_REQUEST) != 0U;
 
             if (storage_requested) {
+                app_audio_sim_end(AUDIO_SIM_END_STORAGE);
                 audio_output_shutdown();
                 if (!storage_quiesced) {
                     vario_audio_reset(&audio_state);
@@ -2079,6 +2088,35 @@ void app_audio_worker_task(void *context) {
                 vario_audio_reset(&audio_state);
                 storage_quiesced = false;
             }
+        }
+        if (app_audio_sim_active()) {
+            if (!simulation_was_active) {
+                audio_output_shutdown();
+                vario_audio_reset(&audio_state);
+                if (button_sound_queue != NULL) {
+                    (void) xQueueReset(button_sound_queue);
+                }
+            }
+            if (app_audio_sim_render(&audio_state, &command)) {
+                simulation_was_active = true;
+                if (!command.sounding) {
+                    audio_output_shutdown();
+                } else if (audio_output_apply(command.frequency_hz, command.duty_percent,
+                                              command.amplifier_mode) != ESP_OK) {
+                    audio_output_shutdown();
+                    app_audio_sim_end(AUDIO_SIM_END_OUTPUT_ERROR);
+                }
+                feed_critical_watchdog(WATCHDOG_ACTOR_AUDIO, watchdog_registered);
+                vTaskDelay(pdMS_TO_TICKS(AUDIO_EVALUATION_PERIOD_MS));
+                continue;
+            }
+        }
+        if (simulation_was_active) {
+            audio_output_shutdown();
+            vario_audio_reset(&audio_state);
+            config_revision_valid = false;
+            simulation_was_active = false;
+            (void) app_resources_copy_vario(&result);
         }
         if (button_sound_queue != NULL) {
             audio_notification_request_t notification = {0};
@@ -2649,6 +2687,11 @@ void app_system_worker_task(void *context) {
         snapshot.motion_vario_used = motion_output.vario_used;
         snapshot.motion_gps_used = motion_output.gps_used;
 
+        if (switch_actions.advance_volume || switch_actions.toggle_sink ||
+            switch_actions.select_next_profile || switch_actions.request_calibration_skip ||
+            switch_actions.request_power_off) {
+            app_audio_sim_end(AUDIO_SIM_END_SWITCH);
+        }
         if (switch_actions.advance_volume) {
             snapshot.volume_level =
                 next_volume_level(snapshot.volume_level);
@@ -3399,6 +3442,12 @@ static void console_diag_status(void) {
         (unsigned int) worker_stack_watermark(APP_TASK_WORKER_CONSOLE),
         (unsigned int) worker_stack_watermark(APP_TASK_WORKER_BLE_TX),
         (unsigned int) worker_stack_watermark(APP_TASK_WORKER_GPS));
+    {
+        char simulation_status[AUDIO_SIM_REPLY_BYTES / 2U] = {0};
+
+        app_audio_sim_status(simulation_status, sizeof(simulation_status));
+        console_writef("AUDIO_SIM_STATUS %s\r\n", simulation_status);
+    }
     console_writef("OK\r\n");
 }
 
@@ -3506,6 +3555,13 @@ static void console_handle_debug(char *tokens[], size_t token_count) {
 }
 
 static void console_process_line(char *line) {
+    if (console_line_is_audio_sim(line)) {
+        char reply[AUDIO_SIM_REPLY_BYTES] = {0};
+
+        app_audio_sim_request(line, reply, sizeof(reply));
+        (void) usb_device_write(reply);
+        return;
+    }
     char *tokens[5] = {0};
     char *save_pointer = NULL;
     char *token = NULL;
@@ -3590,12 +3646,10 @@ void app_console_worker_task(void *context) {
     EventGroupHandle_t event_group = app_resources_event_group();
     diagnostic_event_t event = {0};
     uint8_t input[64] = {0};
-    char line[129] = {0};
+    static console_line_reader_t line_reader;
     size_t input_length = 0U;
-    size_t line_length = 0U;
-    bool line_overflow = false;
-    bool previous_was_cr = false;
     bool previously_connected = false;
+    uint32_t cdc_generation = usb_device_cdc_generation();
     bool previous_gps_valid = false;
     gps_snapshot_t previous_gps = {0};
     uint32_t previous_gps_interval_ms = 0U;
@@ -3744,6 +3798,14 @@ void app_console_worker_task(void *context) {
         }
 
         connected = usb_device_cdc_connected();
+        if (cdc_generation != usb_device_cdc_generation()) {
+            cdc_generation = usb_device_cdc_generation();
+            console_line_reader_reset(&line_reader);
+        }
+        if (!connected) {
+            app_audio_sim_end(AUDIO_SIM_END_DISCONNECTED);
+            console_line_reader_reset(&line_reader);
+        }
 
         if (connected && !previously_connected) {
             next_monitor_us = now_us + SERIAL_MONITOR_PERIOD_US;
@@ -3816,30 +3878,23 @@ void app_console_worker_task(void *context) {
 
         while (usb_device_read(input, sizeof(input), &input_length)) {
             for (size_t index = 0U; index < input_length; index++) {
-                char character = (char) input[index];
-                bool terminator = character == '\r' || character == '\n';
+                console_line_result_t line_result = CONSOLE_LINE_NONE;
 
-                if (character == '\n' && previous_was_cr) {
-                    previous_was_cr = false;
-                    continue;
+                if (cdc_generation != usb_device_cdc_generation() ||
+                    !usb_device_cdc_connected()) {
+                    console_line_reader_reset(&line_reader);
+                    break;
                 }
-                previous_was_cr = character == '\r';
-                if (terminator) {
-                    if (line_overflow) {
-                        console_writef("ERR LINE_TOO_LONG\r\n");
-                    } else if (line_length > 0U) {
-                        line[line_length] = '\0';
-                        console_process_line(line);
-                    }
-                    line_length = 0U;
-                    line_overflow = false;
-                } else if (!line_overflow) {
-                    if (line_length < sizeof(line) - 1U) {
-                        line[line_length] = character;
-                        line_length++;
+                line_result = console_line_reader_feed(&line_reader, (char) input[index]);
+
+                if (line_result == CONSOLE_LINE_TOO_LONG) {
+                    if (console_line_is_audio_sim(line_reader.line)) {
+                        console_writef("AUDIO_SIM 0 ERR error=LINE_TOO_LONG\r\n");
                     } else {
-                        line_overflow = true;
+                        console_writef("ERR LINE_TOO_LONG\r\n");
                     }
+                } else if (line_result == CONSOLE_LINE_READY) {
+                    console_process_line(line_reader.line);
                 }
             }
         }

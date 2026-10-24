@@ -199,6 +199,9 @@ bool usb_device_write(const char *text);
 /** Return true while the CDC host has asserted DTR. */
 bool usb_device_cdc_connected(void);
 
+/** Return the CDC disconnect generation, including brief DTR deassertions. */
+uint32_t usb_device_cdc_generation(void);
+
 /** Return true while VBUS or an enumerated USB connection is present. */
 bool usb_device_bus_active(void);
 

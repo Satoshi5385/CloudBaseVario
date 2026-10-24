@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "app/app_resources.h"
+#include "app/audio_sim_service.h"
 #include "app/app_workers.h"
 #include "app/ble_tx_worker.h"
 #include "app/gps_worker.h"
@@ -214,6 +215,7 @@ bool app_tasks_begin_storage_mode(uint32_t timeout_ms, void *arg) {
     }
     (void) xEventGroupClearBits(event_group, wait_mask);
     (void) xEventGroupSetBits(event_group, APP_EVENT_STORAGE_MODE_REQUEST);
+    app_audio_sim_end(AUDIO_SIM_END_STORAGE);
     if (worker_handles[APP_TASK_WORKER_SENSOR] != NULL) {
         (void) xTaskAbortDelay(worker_handles[APP_TASK_WORKER_SENSOR]);
     }

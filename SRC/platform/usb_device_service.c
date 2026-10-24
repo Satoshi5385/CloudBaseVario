@@ -81,6 +81,8 @@ static bool msc_exposure_enabled;
 static bool msc_exposure_requested;
 static bool usb_stopping;
 static bool console_redirect_ready;
+/* Incremented under state_lock whenever the CDC connection is invalidated. */
+static uint32_t cdc_disconnect_generation;
 static wl_handle_t wear_levelling_handle = WL_INVALID_HANDLE;
 static tinyusb_msc_storage_handle_t msc_storage;
 static uint8_t *normal_psram_buffer;
@@ -1015,6 +1017,7 @@ static void tinyusb_device_event(tinyusb_event_t *event, void *arg) {
     } else if (event->id == TINYUSB_EVENT_DETACHED) {
         usb_diagnostics.device_attached = false;
         usb_diagnostics.cdc_connected = false;
+        cdc_disconnect_generation++;
         restore_app_ownership = usb_storage_policy_restore_on_detach(
             msc_storage != NULL, usb_diagnostics.storage_owner);
         if (usb_diagnostics.detach_count < UINT32_MAX) {
@@ -1069,7 +1072,13 @@ static void cdc_line_state_changed(int itf, cdcacm_event_t *event) {
     portENTER_CRITICAL(&state_lock);
     usb_diagnostics.cdc_connected =
         event->line_state_changed_data.dtr;
+    if (!event->line_state_changed_data.dtr) {
+        cdc_disconnect_generation++;
+    }
     portEXIT_CRITICAL(&state_lock);
+    if (!event->line_state_changed_data.dtr) {
+        tud_cdc_n_read_flush((uint8_t) itf);
+    }
 }
 
 static void msc_storage_event(tinyusb_msc_storage_handle_t handle,
@@ -1927,6 +1936,7 @@ esp_err_t usb_device_stop(void) {
     usb_diagnostics.msc_enabled = false;
     usb_diagnostics.device_attached = false;
     usb_diagnostics.cdc_connected = false;
+    cdc_disconnect_generation++;
     console_redirect_ready = false;
     usb_stopping = false;
     portEXIT_CRITICAL(&state_lock);
@@ -2229,6 +2239,15 @@ bool usb_device_cdc_connected(void) {
                 usb_diagnostics.cdc_connected;
     portEXIT_CRITICAL(&state_lock);
     return connected;
+}
+
+uint32_t usb_device_cdc_generation(void) {
+    uint32_t generation = 0U;
+
+    portENTER_CRITICAL(&state_lock);
+    generation = cdc_disconnect_generation;
+    portEXIT_CRITICAL(&state_lock);
+    return generation;
 }
 
 bool usb_device_bus_active(void) {
