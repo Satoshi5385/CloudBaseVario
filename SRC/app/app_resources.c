@@ -7,6 +7,7 @@
 
 #include "freertos/semphr.h"
 #include "app/audio_sim_service.h"
+#include "app/switch_check_service.h"
 
 #define AUDIO_QUEUE_LENGTH ((UBaseType_t) 1U)
 #define BUTTON_SOUND_QUEUE_LENGTH ((UBaseType_t) 1U)
@@ -84,6 +85,7 @@ static void app_resources_release_partial(void) {
 
 esp_err_t app_resources_init(void) {
     app_audio_sim_init();
+    app_switch_check_init();
     memset(&latest_vario, 0, sizeof(latest_vario));
     memset(&latest_gps, 0, sizeof(latest_gps));
     __atomic_store_n(&latest_gps_fix_valid, false, __ATOMIC_RELAXED);
@@ -364,6 +366,21 @@ bool app_resources_copy_config_profiles(app_config_profiles_t *profiles) {
     *profiles = latest_profiles;
     (void) xSemaphoreGive(config_mutex);
     return true;
+}
+
+bool app_resources_select_config(uint8_t parameter_number) {
+    size_t index = 0U;
+    if (config_mutex == NULL ||
+        xSemaphoreTake(config_mutex, pdMS_TO_TICKS(SNAPSHOT_MUTEX_WAIT_MS)) != pdTRUE) {
+        return false;
+    }
+    bool found = app_config_profiles_find(&latest_profiles, parameter_number, &index);
+    if (found && active_profile_index != index) {
+        active_profile_index = index;
+        config_revision++;
+    }
+    (void) xSemaphoreGive(config_mutex);
+    return found;
 }
 
 bool app_resources_select_next_config(uint8_t *parameter_number,

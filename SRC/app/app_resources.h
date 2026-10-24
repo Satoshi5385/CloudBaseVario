@@ -116,6 +116,9 @@ bool app_resources_publish_config_profiles(
 /** Copy every in-RAM parameter set for an explicit PARAM SAVE. */
 bool app_resources_copy_config_profiles(app_config_profiles_t *profiles);
 
+/** Select an existing numbered parameter set without modifying its contents. */
+bool app_resources_select_config(uint8_t parameter_number);
+
 /** Select the next parameter set in ascending-number cyclic order. */
 bool app_resources_select_next_config(uint8_t *parameter_number,
                                       uint8_t *parameter_set_count);

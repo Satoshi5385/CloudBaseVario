@@ -14,6 +14,7 @@
 
 #include "app/app_resources.h"
 #include "app/audio_sim_service.h"
+#include "app/switch_check_service.h"
 #include "domain/console_line_reader.h"
 #include "app/app_tasks.h"
 #include "domain/app_config.h"
@@ -2764,6 +2765,11 @@ void app_system_worker_task(void *context) {
             led_elapsed_ms += SYSTEM_SAMPLE_PERIOD_MS;
         }
 
+        app_switch_check_step(
+            &snapshot, &switch_policy, &switch_input,
+            switch_actions.request_power_off || auto_power_off_issued ||
+                low_battery_power_off_pending || storage_power_off_pending ||
+                (event_bits & (APP_EVENT_STOP_REQUEST | APP_EVENT_FATAL_STATE)) != 0U);
         (void) app_resources_publish_system(&snapshot);
 
         if (auto_power_off_issued) {
@@ -3090,6 +3096,7 @@ static void console_diag_status(void) {
     const char *bmp_first_stage = "-";
     int64_t now_us = esp_timer_get_time();
     int64_t gps_age_ms = -1;
+    int64_t bmp_age_ms = -1;
     const char *config_key = usb.config.key;
     const char *update_target = update.target_partition;
     const char *update_version = update.image_version;
@@ -3106,6 +3113,9 @@ static void console_diag_status(void) {
     console_print_board_info();
 
     (void) app_resources_copy_vario(&vario);
+    if (vario.timestamp_us > 0 && now_us >= vario.timestamp_us) {
+        bmp_age_ms = (now_us - vario.timestamp_us) / INT64_C(1000);
+    }
     (void) app_resources_apply_debug_vario(&vario, now_us);
     (void) app_resources_copy_imu_diagnostics(&imu);
     (void) app_resources_copy_system(&system);
@@ -3136,7 +3146,8 @@ static void console_diag_status(void) {
     }
 
     console_writef(
-        "VARIO bmp=%d pressure_valid=%d climb_valid=%d fusion=%d "
+        "VARIO sequence=%" PRIu32 " timestamp_us=%" PRId64 " age_ms=%" PRId64
+        " bmp=%d pressure_valid=%d climb_valid=%d fusion=%d "
         "vertical_accel_valid=%d debug=%d pressure_pa=%.2f "
         "raw_temp=%" PRId32 " raw_pressure=%" PRIu32
         " altitude_m=%.2f climb_mps=%.2f vertical_accel_mps2=%.3f "
@@ -3147,6 +3158,7 @@ static void console_diag_status(void) {
         "kalman_baro_r_m2=%.5f kalman_accel_r_m2_s4=%.5f "
         "i2c_errors=%" PRIu32 " bmp_overruns=%" PRIu32
         " imu_missed=%" PRIu32 "\r\n",
+        vario.sequence, vario.timestamp_us, bmp_age_ms,
         vario.bmp581_online, vario.pressure_valid, vario.climb_rate_valid,
         vario.imu_fusion_active, vario.vertical_accel_valid,
         vario.debug_input_active,
@@ -3584,6 +3596,11 @@ static void console_process_line(char *line) {
         console_handle_parameter(tokens, token_count);
     } else if (strcasecmp(tokens[0], "DEBUG") == 0) {
         console_handle_debug(tokens, token_count);
+    } else if (token_count == 3U && strcasecmp(tokens[0], "DIAG") == 0 &&
+               strcasecmp(tokens[1], "SWITCH") == 0) {
+        char reply[512] = {0};
+        app_switch_check_command(tokens[2], reply, sizeof(reply));
+        (void) usb_device_write(reply);
     } else if (token_count == 2U && strcasecmp(tokens[0], "DIAG") == 0 &&
                strcasecmp(tokens[1], "STATUS") == 0) {
         console_diag_status();

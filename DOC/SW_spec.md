@@ -402,6 +402,9 @@ PARAM SAVE
 DEBUG VARIO <mps> [pressure_pa]
 DEBUG CLEAR
 DIAG STATUS
+DIAG SWITCH BEGIN
+DIAG SWITCH STATUS
+DIAG SWITCH END
 ```
 
 - `PARAM SET` は型、値域、パラメータ間の関係を検証し、妥当な場合だけRAM上の設定へ変更を反映する。
@@ -410,6 +413,9 @@ DIAG STATUS
 - `DEBUG VARIO` はセンサー推定値とは区別できる診断状態として保持し、バリオ音とBLEの診断入力に使用する。開始時の有効高度または`0 m`を基準に、注入昇降率を経過時間で積分した診断高度を生成する。正負を変更した場合は通常入力と同じ符号反転基準を使用する。`pressure_pa`省略時は最新の有効なBMP581気圧を使用し、有効な気圧がない場合はLK8EX1の気圧フィールドを `999999` として、注入した昇降率を送信する。任意引数を指定した場合は30000～125000 Paの範囲だけ受理し、BLE用の診断気圧として使用する。
 - `DEBUG CLEAR` は注入値を解除し、センサーから得た有効な推定値へ復帰する。
 - `DIAG STATUS` はセンサー、推定、音声、BLE、電源、移動状態、飛行証拠、静止経過時間、IMU活動量、GPS速度の採否・鮮度、キュー、スイッチ設定NVS、Watchdog、および主要エラーカウンタの現在状態を表示する。軽量Watchdog診断はRTC保持であり、完全な電源断後の保持を保証しない。
+- `DIAG STATUS`の`VARIO`行にはBMP581の`sequence`、`timestamp_us`、`age_ms`を追加し、実サンプル取得の継続と鮮度を確認できること。サンプル未取得の`age_ms`は`-1`とする。
+- `DIAG SWITCH BEGIN/STATUS/END`は通常起動時だけ受理し、スイッチ検査前設定の退避、状態取得、復元を行う。BEGINは全スイッチ解放時だけ成功し、二重BEGINは退避値を上書きしない。スイッチの通常機能と通知音は維持する。状態行は`SWITCH active=... restored=... timestamp_us=... age_ms=... sw1=... sw2=... sw3=... volume=... sink=... parameter=... dirty=... volume_override=... sink_override=... power_off=...`とし、成功時は`OK`、失敗時は`ERR SWITCH ...`で終端する。
+- 検査中の有効なSTATUSは5秒の期限を更新する。END、期限切れ、CDC切断・接続世代変更、fatal・電源OFF時はsystem workerが音量・シンク音・選択パラメータ・override・dirtyを復元する。復元後の押下解除によって遅延操作が発生しないようswitch policyを再初期化し、NVS保存用snapshotの公開より先に復元する。期限切れ後のSTATUSで検査を復活させない。復元が未完了の場合は合格応答を返さない。
 
 TinyUSB CDCでhostがDTRをassertしている間は、`console_task`から100 ms周期で次の固定1行を連続出力する。明示的なSTART／STOP操作は設けず、各項目は機械処理可能な`key=value`形式とする。
 

@@ -81,6 +81,11 @@ run_host_c_tests() (
         SRC/domain/console_line_reader.c -lm
     compile_and_run test_system_policy \
         -I SRC tests/test_system_policy.c SRC/domain/system_policy.c
+    compile_and_run test_switch_check \
+        -I SRC tests/test_switch_check.c SRC/domain/switch_check.c SRC/domain/system_policy.c
+    compile_and_run test_switch_check_service \
+        -I tests/switch_check_stubs -I SRC tests/test_switch_check_service.c \
+        SRC/app/switch_check_service.c SRC/domain/switch_check.c SRC/domain/system_policy.c
     compile_and_run test_imu_calibration_controller \
         -I SRC tests/test_imu_calibration_controller.c \
         SRC/domain/imu_calibration_controller.c SRC/domain/imu_fusion.c \
