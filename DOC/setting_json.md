@@ -249,7 +249,7 @@ version 1では、軸keyを含む未知のparameterは読み飛ばされ、設�
 
 SW1の音量（消音・小・中・大）、SW2のシンク音ON/OFF、およびSW3で選択するパラメータ番号は、`setting.json`ではなくNVSのnamespace `switch_pref`、key `state`を正本とします。NVSが未保存または不正な場合は小音量・シンク音ON・番号1（番号1がなければ最小番号）で起動します。操作はRAMへ即時反映し、起動時の保存値と異なる場合だけdirtyになります。通常の電源OFFシーケンスでdirtyな最終値を一括保存し、操作時にはFlashへ書きません。変更後に保存値へ戻した場合は保存を省略します。
 
-Watchdog reset、外部reset、突然の電源断では未保存の変更を失います。保存失敗または電源OFFの15秒期限到達時も、設定保存より電源OFFを優先します。起動音、終了音およびSW1～SW3の通知音には現在のSW1音量を使用し、消音時は鳴りません。SW2はONを低音→高音、OFFを高音→低音で通知します。低音は700 Hz・180 ms、高音は1200 Hz・120 msとし、2音の間に80 msの無音を置きます。これらの設定は`PARAM LIST`、`PARAM GET`、`PARAM SET`、`PARAM RESET`、`PARAM SAVE`の対象外です。
+Watchdog reset、外部reset、突然の電源断では未保存の変更を失います。保存失敗または電源OFFの15秒期限到達時も、設定保存より電源OFFを優先します。起動音、終了音およびSW1～SW3の通知音には現在のSW1音量を使用し、消音設定時は小音量で鳴らします。SW2は選択中のセットの `sink_freq_start_hz` で、ONを300 msの長音1回、OFFを80 msの短音2回で通知します。短音の間には80 msの無音を置きます。スイッチの設定値は`PARAM LIST`、`PARAM GET`、`PARAM SET`、`PARAM RESET`、`PARAM SAVE`の対象外です。
 
 ### 4.5 リフト・シンク判定
 

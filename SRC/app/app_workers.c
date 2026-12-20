@@ -45,6 +45,7 @@
 #include "platform/icm42688_hxy.h"
 #include "platform/imu_calibration_storage.h"
 #include "platform/safe_stop_wake.h"
+#include "platform/sd_card_storage.h"
 #include "platform/sensor_bus.h"
 #include "platform/system_io.h"
 #include "platform/switch_preferences.h"
@@ -69,6 +70,7 @@
 #define BUTTON_SOUND_HZ UINT32_C(1000)
 #define BUTTON_SOUND_MS UINT32_C(80)
 #define BUTTON_SOUND_SILENCE_MS UINT32_C(80)
+#define SINK_ENABLED_SOUND_MS UINT32_C(300)
 #define SHUTDOWN_SOUND_TOTAL_MS (SYSTEM_SOUND_HIGH_MS + SYSTEM_SOUND_SILENCE_MS + SYSTEM_SOUND_LOW_MS)
 #define SYSTEM_SOUND_DUTY_PERCENT UINT32_C(50)
 #define SHUTDOWN_WAIT_SLICE_MS UINT32_C(250)
@@ -211,16 +213,8 @@ static const system_sound_step_t button_sound_steps[] = {
     {BUTTON_SOUND_HZ, BUTTON_SOUND_MS},
 };
 
-static const system_sound_step_t sink_enabled_sound_steps[] = {
-    {SYSTEM_SOUND_LOW_HZ, SYSTEM_SOUND_LOW_MS},
-    {0U, SYSTEM_SOUND_SILENCE_MS},
-    {SYSTEM_SOUND_HIGH_HZ, SYSTEM_SOUND_HIGH_MS},
-};
-
-static const system_sound_step_t sink_disabled_sound_steps[] = {
-    {SYSTEM_SOUND_HIGH_HZ, SYSTEM_SOUND_HIGH_MS},
-    {0U, SYSTEM_SOUND_SILENCE_MS},
-    {SYSTEM_SOUND_LOW_HZ, SYSTEM_SOUND_LOW_MS},
+static const system_sound_step_t volume_muted_sound_steps[] = {
+    {SYSTEM_SOUND_LOW_HZ, BUTTON_SOUND_MS},
 };
 
 static bool app_stop_requested(void) {
@@ -431,29 +425,17 @@ static audio_volume_level_t selected_volume_level(
     return config_volume_level(&config);
 }
 
-static uint32_t volume_amplifier_mode(audio_volume_level_t volume_level) {
-    switch (volume_level) {
-    case AUDIO_VOLUME_SMALL:
-    case AUDIO_VOLUME_MEDIUM:
-    case AUDIO_VOLUME_LARGE:
-        return (uint32_t) volume_level + UINT32_C(1);
-    case AUDIO_VOLUME_MUTE:
-    default:
-        return 0U;
-    }
-}
-
-static void request_button_sound(audio_volume_level_t volume_level,
+static void request_button_sound(audio_notification_kind_t kind,
+                                 audio_volume_level_t volume_level,
                                  uint8_t repeat_count) {
     QueueHandle_t queue = app_resources_button_sound_queue();
     audio_notification_request_t request = {
-        .kind = AUDIO_NOTIFICATION_BUTTON,
+        .kind = kind,
         .volume_level = volume_level,
         .repeat_count = repeat_count,
     };
 
-    if (volume_level == AUDIO_VOLUME_MUTE || repeat_count == 0U ||
-        repeat_count > APP_CONFIG_PROFILE_MAX_NUMBER) {
+    if (repeat_count == 0U || repeat_count > APP_CONFIG_PROFILE_MAX_NUMBER) {
         return;
     }
     if (queue == NULL) {
@@ -464,21 +446,19 @@ static void request_button_sound(audio_volume_level_t volume_level,
 }
 
 static void request_sink_status_sound(audio_volume_level_t volume_level,
-                                      bool sink_enabled) {
+                                      bool sink_enabled,
+                                      uint32_t frequency_hz) {
     QueueHandle_t queue = app_resources_button_sound_queue();
-    audio_notification_kind_t kind = AUDIO_NOTIFICATION_SINK_DISABLED;
-
-    if (sink_enabled) {
-        kind = AUDIO_NOTIFICATION_SINK_ENABLED;
-    }
     audio_notification_request_t request = {
-        .kind = kind,
+        .kind = AUDIO_NOTIFICATION_SINK_DISABLED,
         .volume_level = volume_level,
-        .repeat_count = 1U,
+        .frequency_hz = frequency_hz,
+        .repeat_count = 2U,
     };
 
-    if (volume_level == AUDIO_VOLUME_MUTE) {
-        return;
+    if (sink_enabled) {
+        request.kind = AUDIO_NOTIFICATION_SINK_ENABLED;
+        request.repeat_count = 1U;
     }
     if (queue == NULL) {
         ESP_LOGW(TAG, "button sound request queue unavailable");
@@ -506,8 +486,8 @@ static void apply_audio_overrides(app_config_t *config,
     }
 }
 
-static void toggle_sink_override(system_snapshot_t *snapshot) {
-    app_config_t config = {0};
+static void toggle_sink_override(system_snapshot_t *snapshot,
+                                 bool configured_sink_enabled) {
     bool current;
 
     if (snapshot == NULL) {
@@ -515,10 +495,7 @@ static void toggle_sink_override(system_snapshot_t *snapshot) {
     }
     current = snapshot->sink_enabled_override;
     if (!snapshot->sink_override_active) {
-        if (!app_resources_copy_config(&config)) {
-            app_config_set_defaults(&config);
-        }
-        current = config.sink_enabled;
+        current = configured_sink_enabled;
     }
     snapshot->sink_enabled_override = !current;
     snapshot->sink_override_active = true;
@@ -544,7 +521,8 @@ static bool select_next_parameter_set(system_snapshot_t *snapshot) {
         ESP_LOGW(TAG, "parameter set switch failed");
         return false;
     }
-    request_button_sound(selected_volume_level(snapshot),
+    request_button_sound(AUDIO_NOTIFICATION_BUTTON,
+                         selected_volume_level(snapshot),
                          snapshot->parameter_number);
     return true;
 }
@@ -1857,10 +1835,24 @@ static bool system_sound_delay(uint32_t duration_ms,
     return true;
 }
 
+static uint32_t system_sound_amplifier_mode(audio_volume_level_t volume_level) {
+    switch (volume_level) {
+    case AUDIO_VOLUME_MUTE:
+        return (uint32_t) AUDIO_VOLUME_SMALL + UINT32_C(1);
+    case AUDIO_VOLUME_SMALL:
+    case AUDIO_VOLUME_MEDIUM:
+    case AUDIO_VOLUME_LARGE:
+        return (uint32_t) volume_level + UINT32_C(1);
+    default:
+        return 0U;
+    }
+}
+
 static system_sound_result_t play_system_sound(
     const system_sound_step_t *steps, size_t step_count,
     EventBits_t abort_mask, bool watchdog_registered,
-    uint32_t amplifier_mode, esp_err_t *output_error) {
+    audio_volume_level_t volume_level, esp_err_t *output_error) {
+    uint32_t amplifier_mode = system_sound_amplifier_mode(volume_level);
     system_sound_result_t result = SYSTEM_SOUND_COMPLETE;
 
     audio_output_shutdown();
@@ -1912,7 +1904,7 @@ esp_err_t app_workers_play_startup_sound(
     system_sound_result_t result = play_system_sound(
         startup_sound_steps,
         sizeof(startup_sound_steps) / sizeof(startup_sound_steps[0]),
-        0U, false, volume_amplifier_mode(volume_level), &output_error);
+        0U, false, volume_level, &output_error);
 
     if (result == SYSTEM_SOUND_OUTPUT_ERROR) {
         if (output_error == ESP_OK) {
@@ -1933,25 +1925,29 @@ static void play_latest_button_notification(
 
     while (completed < request.repeat_count) {
         audio_notification_request_t newer = {0};
+        system_sound_step_t sink_sound_step = {request.frequency_hz, BUTTON_SOUND_MS};
         const system_sound_step_t *steps = button_sound_steps;
         size_t step_count =
             sizeof(button_sound_steps) / sizeof(button_sound_steps[0]);
 
-        if (request.kind == AUDIO_NOTIFICATION_SINK_ENABLED) {
-            steps = sink_enabled_sound_steps;
-            step_count = sizeof(sink_enabled_sound_steps) /
-                         sizeof(sink_enabled_sound_steps[0]);
-        } else if (request.kind == AUDIO_NOTIFICATION_SINK_DISABLED) {
-            steps = sink_disabled_sound_steps;
-            step_count = sizeof(sink_disabled_sound_steps) /
-                         sizeof(sink_disabled_sound_steps[0]);
+        if (request.kind == AUDIO_NOTIFICATION_SINK_ENABLED ||
+            request.kind == AUDIO_NOTIFICATION_SINK_DISABLED) {
+            if (request.kind == AUDIO_NOTIFICATION_SINK_ENABLED) {
+                sink_sound_step.duration_ms = SINK_ENABLED_SOUND_MS;
+            }
+            steps = &sink_sound_step;
+            step_count = 1U;
+        } else if (request.kind == AUDIO_NOTIFICATION_VOLUME_MUTED) {
+            steps = volume_muted_sound_steps;
+            step_count = sizeof(volume_muted_sound_steps) /
+                         sizeof(volume_muted_sound_steps[0]);
         }
 
         if (play_system_sound(
                 steps, step_count,
                 APP_EVENT_STOP_REQUEST | APP_EVENT_FATAL_STATE,
                 watchdog_registered,
-                volume_amplifier_mode(request.volume_level), NULL) !=
+                request.volume_level, NULL) !=
             SYSTEM_SOUND_COMPLETE) {
             break;
         }
@@ -2029,8 +2025,7 @@ void app_audio_worker_task(void *context) {
                             sizeof(shutdown_sound_steps[0]),
                         APP_EVENT_SHUTDOWN_SOUND_ABORT,
                         watchdog_registered,
-                        volume_amplifier_mode(
-                            selected_volume_level(&system)), NULL);
+                        selected_volume_level(&system), NULL);
                     break;
                 }
                 feed_critical_watchdog(WATCHDOG_ACTOR_AUDIO,
@@ -2401,13 +2396,15 @@ static void run_safe_stop_loop(bool safe_sleep_enabled,
 
 void app_workers_run_safe_stop(void) {
     esp_err_t usb_ret;
+    esp_err_t sd_ret;
     esp_err_t power_ret;
     bool safe_sleep_enabled = false;
 
     board_set_safe_indicators();
     usb_ret = usb_device_stop();
+    sd_ret = sd_card_storage_deinit();
     (void) board_set_power_hold(false);
-    if (usb_ret == ESP_OK) {
+    if (usb_ret == ESP_OK && sd_ret == ESP_OK) {
         power_ret = app_power_prepare_safe_stop();
         if (power_ret == ESP_OK) {
             safe_sleep_enabled = true;
@@ -2416,8 +2413,8 @@ void app_workers_run_safe_stop(void) {
                      esp_err_to_name(power_ret));
         }
     } else {
-        ESP_LOGW(TAG, "early SAFE_STOP TinyUSB shutdown failed: %s",
-                 esp_err_to_name(usb_ret));
+        ESP_LOGW(TAG, "early SAFE_STOP storage shutdown incomplete: usb=%s sd=%s",
+                 esp_err_to_name(usb_ret), esp_err_to_name(sd_ret));
     }
     run_safe_stop_loop(safe_sleep_enabled, WATCHDOG_ACTOR_STARTUP);
 }
@@ -2499,6 +2496,9 @@ static void request_power_off(system_snapshot_t *snapshot) {
         (void) xEventGroupSetBits(event_group, APP_EVENT_SYSTEM_ACK);
     }
     board_set_safe_indicators();
+    if (sd_card_storage_deinit() != ESP_OK) {
+        all_workers_stopped = false;
+    }
     (void) board_set_power_hold(false);
     if (all_workers_stopped) {
         esp_err_t power_ret = app_power_prepare_safe_stop();
@@ -2509,7 +2509,7 @@ static void request_power_off(system_snapshot_t *snapshot) {
             safe_sleep_enabled = true;
         }
     } else {
-        ESP_LOGW(TAG, "safe-stop light sleep blocked because worker shutdown timed out");
+        ESP_LOGW(TAG, "safe-stop light sleep blocked because shutdown is incomplete");
     }
     run_safe_stop_loop(safe_sleep_enabled, WATCHDOG_ACTOR_SYSTEM);
 }
@@ -2694,21 +2694,32 @@ void app_system_worker_task(void *context) {
             app_audio_sim_end(AUDIO_SIM_END_SWITCH);
         }
         if (switch_actions.advance_volume) {
+            audio_notification_kind_t kind = AUDIO_NOTIFICATION_BUTTON;
+
             snapshot.volume_level =
                 next_volume_level(snapshot.volume_level);
             snapshot.volume_override_active = true;
             update_switch_preferences_dirty(
                 &snapshot, &persisted_preferences,
                 force_preferences_save);
-            request_button_sound(snapshot.volume_level, 1U);
+            if (snapshot.volume_level == AUDIO_VOLUME_MUTE) {
+                kind = AUDIO_NOTIFICATION_VOLUME_MUTED;
+            }
+            request_button_sound(kind, snapshot.volume_level, 1U);
         }
         if (switch_actions.toggle_sink) {
-            toggle_sink_override(&snapshot);
+            app_config_t sink_config = {0};
+
+            if (!app_resources_copy_config(&sink_config)) {
+                app_config_set_defaults(&sink_config);
+            }
+            toggle_sink_override(&snapshot, sink_config.sink_enabled);
             update_switch_preferences_dirty(
                 &snapshot, &persisted_preferences,
                 force_preferences_save);
             request_sink_status_sound(selected_volume_level(&snapshot),
-                                      snapshot.sink_enabled_override);
+                                      snapshot.sink_enabled_override,
+                                      sink_config.sink_freq_start_hz);
         }
         if (switch_actions.select_next_profile &&
             select_next_parameter_set(&snapshot)) {
@@ -3082,6 +3093,7 @@ static void console_print_board_info(void) {
 
 static void console_diag_status(void) {
     vario_result_t vario = {0};
+    sd_card_boot_diagnostics_t sd = {0};
     bmp581_init_diagnostics_t bmp_init = {0};
     imu_diagnostics_t imu = {0};
     system_snapshot_t system = {0};
@@ -3126,6 +3138,7 @@ static void console_diag_status(void) {
     app_power_get_diagnostics(&power);
     switch_preferences_get_diagnostics(&switch_diagnostics);
     watchdog_service_get_diagnostics(&watchdog);
+    sd_card_storage_get_boot_diagnostics(&sd);
     if (gps.last_receive_us > 0 && now_us >= gps.last_receive_us) {
         gps_age_ms = (now_us - gps.last_receive_us) / INT64_C(1000);
     }
@@ -3145,6 +3158,13 @@ static void console_diag_status(void) {
         update_fingerprint = "-";
     }
 
+    console_writef(
+        "SD boot_checked=%d detect_level=%" PRId32 " inserted=%d"
+        " mounted_at_boot=%d stage=%s init_error=%s(%d)"
+        " fat_result=%" PRId32 "\r\n",
+        sd.checked, sd.detect_level, sd.inserted, sd.mounted_at_boot,
+        sd.stage, esp_err_to_name(sd.init_error), (int) sd.init_error,
+        sd.fat_result);
     console_writef(
         "VARIO sequence=%" PRIu32 " timestamp_us=%" PRId64 " age_ms=%" PRId64
         " bmp=%d pressure_valid=%d climb_valid=%d fusion=%d "

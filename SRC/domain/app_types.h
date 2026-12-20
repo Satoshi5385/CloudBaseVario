@@ -57,11 +57,13 @@ typedef enum {
     AUDIO_NOTIFICATION_BUTTON = 0,
     AUDIO_NOTIFICATION_SINK_ENABLED,
     AUDIO_NOTIFICATION_SINK_DISABLED,
+    AUDIO_NOTIFICATION_VOLUME_MUTED,
 } audio_notification_kind_t;
 
 typedef struct {
     audio_notification_kind_t kind;
     audio_volume_level_t volume_level;
+    uint32_t frequency_hz;
     uint8_t repeat_count;
 } audio_notification_request_t;
 

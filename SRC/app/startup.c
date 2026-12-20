@@ -28,6 +28,7 @@
 #include "platform/board.h"
 #include "platform/board_identity_storage.h"
 #include "platform/firmware_update.h"
+#include "platform/sd_card_storage.h"
 #include "platform/system_io.h"
 #include "platform/switch_preferences.h"
 #include "platform/usb_device_service.h"
@@ -143,6 +144,8 @@
 #define STARTUP_BATTERY_SAMPLE_PERIOD_MS UINT32_C(100)
 #define STARTUP_BATTERY_SAMPLE_COUNT UINT32_C(5)
 #define STARTUP_PREPARATION_WAIT_MS UINT32_C(250)
+#define STARTUP_SD_TASK_STACK_BYTES UINT32_C(4096)
+#define STARTUP_SD_TASK_PRIORITY ((UBaseType_t) 1U)
 
 typedef struct {
     bool confirmed;
@@ -558,6 +561,36 @@ static void log_hardware_configuration(void) {
     }
 }
 
+static void startup_sd_task(void *context) {
+    TaskHandle_t waiter = (TaskHandle_t) context;
+
+    (void) sd_card_storage_init();
+    if (waiter != NULL) {
+        xTaskNotifyGive(waiter);
+    }
+    vTaskDelete(NULL);
+}
+
+static void initialize_startup_sd_storage(void) {
+    /* One startup-only task owns the SD transaction. The startup actor remains
+     * watched and feeds while waiting; SDK initialization can exceed one
+     * watchdog period. No normal workers can shut down SD until this finishes. */
+    BaseType_t created = xTaskCreatePinnedToCore(
+        startup_sd_task, "startup_sd", STARTUP_SD_TASK_STACK_BYTES,
+        xTaskGetCurrentTaskHandle(), STARTUP_SD_TASK_PRIORITY, NULL,
+        STARTUP_PREP_TASK_CORE);
+
+    if (created != pdPASS) {
+        ESP_LOGW(TAG, "SD startup task unavailable; card storage disabled");
+        return;
+    }
+    while (ulTaskNotifyTake(
+               pdTRUE, pdMS_TO_TICKS(STARTUP_PREPARATION_WAIT_MS)) == 0U) {
+        feed_startup_watchdog();
+    }
+    feed_startup_watchdog();
+}
+
 static void post_peripheral_failure(esp_err_t detail) {
     diagnostic_event_t event = {
         .type = DIAGNOSTIC_EVENT_PERIPHERAL_FAILURE,
@@ -813,6 +846,7 @@ void app_startup_run(void) {
         ESP_LOGW(TAG, "PSRAM update result refresh failed");
         storage_result = ESP_FAIL;
     }
+    initialize_startup_sd_storage();
     firmware_update_get_diagnostics(&update_diagnostics);
     update_confirmation_required =
         update_diagnostics.confirmation_required;

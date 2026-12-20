@@ -36,6 +36,7 @@ idf_component_register(
         "domain/vario_estimator.c"
         "platform/app_power.c"
         "platform/audio_output.c"
+        "platform/ble_pairing.c"
         "platform/ble_vario.c"
         "platform/bmp581.c"
         "platform/board.c"
@@ -50,6 +51,7 @@ idf_component_register(
         "platform/msc_file_sync.c"
         "platform/sensor_bus.c"
         "platform/safe_stop_wake.c"
+        "platform/sd_card_storage.c"
         "platform/system_io.c"
         "platform/switch_preferences.c"
         "platform/usb_device_service.c"
@@ -64,6 +66,8 @@ idf_component_register(
         esp_driver_gpio
         esp_driver_i2c
         esp_driver_ledc
+        esp_driver_sdspi
+        esp_driver_spi
         esp_driver_uart
         espcoredump
         esp_hw_support
@@ -77,6 +81,7 @@ idf_component_register(
         cjson
         nvs_flash
         soc
+        sdmmc
         spi_flash
         wear_levelling
 )

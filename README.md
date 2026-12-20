@@ -46,6 +46,22 @@ PCで編集する場合は、USBストレージ直下の読み取り専用 `sett
 設定項目、選択肢、入力できる範囲は、[`setting.json` 設定ファイル説明書](DOC/setting_json.md)および[初期設定例](DOC/default_setting.json)を参照してください。
 
 
+## SDカード
+
+FAT16/FAT32でフォーマット済みのmicroSDカードを挿入して通常起動すると、SPI接続のSDドライバを初期化し、`/sdcard`へマウントします。カードがない場合や初期化に失敗した場合も、ログを残して通常起動を続けます。自動フォーマットは行いません。現在は後続のファイル記録処理に備えた初期化まで実装しており、起動時にファイルを自動作成しません。
+
+起動後もカードはマウントしたままとし、電源OFF・SAFE_STOPへ移る前にアンマウントします。exFAT、起動後の挿抜、継続的な記録には未対応で、SDカードをUSBドライブとして公開しません。カードの交換は本体の電源を切ってから行ってください。MSCリカバリーモードではSDの初期化を行いません。
+
+起動時のSDログはUSBコンソール開始前に出力されるため、起動後に`DIAG STATUS`の`SD`行で結果を確認してください。`detect_level=0 inserted=1`は挿入検出、`mounted_at_boot=1 stage=ready init_error=ESP_OK(0)`は起動時マウント成功です。失敗時は`stage`、`init_error`、`fat_result`を確認します。この行は保持した起動時の結果で、終了後のマウント状態は表しません。
+
+実機確認は次の手順で行います。
+
+1. FAT16/FAT32のカードを挿入して通常起動し、`DIAG STATUS`の`SD`行で`inserted=1 mounted_at_boot=1 stage=ready init_error=ESP_OK(0)`を確認します。
+2. カード未挿入でも通常起動でき、`detect_level=1 inserted=0 mounted_at_boot=0 init_error=ESP_ERR_NOT_FOUND(261)`となることを確認します。
+3. 未対応形式のカードでも自動フォーマットされないことを確認します。
+4. カード挿入状態でUSB設定ドライブの参照・安全な取り外し、SW1による電源OFFとUSB給電中のSAFE_STOPを確認します。
+
+
 ## ファームウェア更新
 
 更新には署名済みの`UPDATE.BIN`を使用します。ファイル名を変更したり、展開したりしないでください。

@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="848" height="532" viewBox="0 0 848 532" role="img" aria-labelledby="title desc">
+  <title id="title">CloudBaseVario Aohazuku Rev.0 本体図</title>
+  <desc id="desc">USB端子を下にした上面図。上面の左上にLED1（緑）、右上にLED2（黄）があり、スイッチは左からSW2、SW1、SW3。左側面の開口部にオプションのmicroSDカードを挿入し、右側面の開口部に内蔵スピーカーがあります。</desc>
+  <style>
+    text { font-family: "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif; fill: #142d42; }
+    .view { font-size: 21px; font-weight: 600; fill: #425d72; }
+    .label { font-size: 24px; font-weight: 700; }
+    .ledLabel { font-size: 19px; font-weight: 700; }
+    .sideLabel { font-size: 21px; font-weight: 700; }
+    .optional { font-size: 21px; }
+    .outline { stroke: #40566a; stroke-width: 1.6; }
+    .opening { fill: #32495e; stroke: #243b50; stroke-width: 1.2; }
+    .leader { fill: none; stroke: #284b65; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .point { fill: #fff; stroke: #284b65; stroke-width: 1.5; }
+  </style>
+  <defs>
+    <linearGradient id="topPaint" x2="0" y2="1">
+      <stop stop-color="#edf4f8"/>
+      <stop offset="1" stop-color="#d8e5ef"/>
+    </linearGradient>
+    <linearGradient id="sidePaint">
+      <stop stop-color="#afc4d4"/>
+      <stop offset="1" stop-color="#d8e6f0"/>
+    </linearGradient>
+    <linearGradient id="capPaint" x2="0" y2="1">
+      <stop stop-color="#7899b1"/>
+      <stop offset="1" stop-color="#5b7a92"/>
+    </linearGradient>
+    <g id="sideCase">
+      <rect class="outline" x="187.5" y="85" width="83.5" height="266" rx="6" fill="url(#sidePaint)"/>
+      <path d="M198 85.5v265" stroke="#758fa5" stroke-width="1"/>
+      <path d="M267.5 92v252" stroke="#edf4f8" stroke-width="1.5"/>
+    </g>
+    <rect id="button" x="-16.5" y="-16.5" width="33" height="33" rx="5.3" fill="url(#capPaint)" stroke="#405d73" stroke-width="1.15"/>
+  </defs>
+
+  <rect x="1" y="1" width="846" height="530" rx="17" fill="#f7fafc" stroke="#d6e1ea"/>
+
+  <g aria-label="上面">
+    <text class="view" x="420" y="57" text-anchor="middle">上面</text>
+    <!-- 上面とボタンはケースSTLの上面投影と開口中心に基づく。 -->
+    <rect class="outline" x="287" y="85" width="266" height="266" rx="25" fill="#aac1d3"/>
+    <rect x="290.5" y="88" width="259" height="260" rx="22" fill="url(#topPaint)" stroke="#c1d4e2" stroke-width="1"/>
+    <path d="M380 349q3-2 11-2h58q8 0 11 2" fill="none" stroke="#6f899e" stroke-width="1.5"/>
+    <g text-anchor="middle">
+      <text class="ledLabel" x="352" y="112">LED1（緑）</text>
+      <text class="ledLabel" x="488" y="112">LED2（黄）</text>
+    </g>
+    <path class="leader" d="M351 116l-6 8m144-8 6 9"/>
+    <circle cx="342" cy="132" r="6.2" fill="#289653" stroke="#195b36" stroke-width="1.4"/>
+    <circle cx="498" cy="133" r="6.2" fill="#f3c73d" stroke="#74570b" stroke-width="1.4"/>
+    <use href="#button" x="309.6" y="218"/>
+    <use href="#button" x="420" y="239.6"/>
+    <use href="#button" x="530.4" y="218"/>
+    <g text-anchor="middle">
+      <text class="label" x="322" y="176">SW2</text>
+      <text class="label" x="420" y="176">SW1</text>
+      <text class="label" x="518" y="176">SW3</text>
+    </g>
+    <path class="leader" d="M322 184l-12.4 15M420 184v36M518 184l12.4 15"/>
+  </g>
+
+  <g aria-label="左側面">
+    <text class="view" x="229" y="57" text-anchor="middle">左側面</text>
+    <use href="#sideCase"/>
+    <rect class="opening" x="225.4" y="153.3" width="11.5" height="60.9" rx="1.6"/>
+    <circle class="opening" cx="222" cy="143.6" r="2.1"/>
+    <path class="leader" d="M230.8 184H163l-21 22"/>
+    <circle class="point" cx="230.8" cy="184" r="3.1"/>
+    <text class="sideLabel" x="91" y="231" text-anchor="middle">microSDカード</text>
+    <text class="optional" x="91" y="258" text-anchor="middle">（オプション）</text>
+  </g>
+
+  <g aria-label="右側面">
+    <text class="view" x="611" y="57" text-anchor="middle">右側面</text>
+    <use href="#sideCase" transform="translate(840 0) scale(-1 1)"/>
+    <rect class="opening" x="594" y="156.1" width="6.7" height="30.2" rx="1.9"/>
+    <path class="leader" d="M597.3 171.2h81l38 35"/>
+    <circle class="point" cx="597.3" cy="171.2" r="3"/>
+    <text class="sideLabel" x="748" y="231" text-anchor="middle">内蔵スピーカー</text>
+  </g>
+
+  <g aria-label="USB端子側">
+    <rect class="outline" x="287" y="367" width="266" height="83.5" rx="6" fill="url(#sidePaint)"/>
+    <path d="M288 440h264" stroke="#758fa5" stroke-width="1"/>
+    <path d="M380 367c3 0 3 5 3 9v15q0 20.5 27 20.5h20q27 0 27-20.5v-15c0-4 0-9 3-9" fill="#93afc3" stroke="#68849a" stroke-width="1.4"/>
+    <rect class="opening" x="397" y="376.6" width="46" height="13" rx="4.3"/>
+    <path class="leader" d="M420 386v89"/>
+    <circle class="point" cx="420" cy="383.1" r="3.1"/>
+    <text class="label" x="420" y="506" text-anchor="middle">USB端子</text>
+  </g>
+</svg>

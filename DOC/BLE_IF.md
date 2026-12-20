@@ -37,6 +37,14 @@ Battery Level StatusはFlags 1 byteとPower State 2 byteをlittle-endianで送�
 
 Battery Level StatusはReadに常に最新値を返し、Power Stateが変化した場合だけNotifyします。満充電や充電電流は検出せず、`PIN_PWR_EXT`がHighである間はChargingとして公開します。Battery Serviceの更新はNUS TXの購読状態およびLK8EX1の送信可否に依存しません。
 
+### 1.4. ペアリングによる接続先の固定
+
+未登録時は、ペアリングしなくてもBLEで接続できます。スマホからペアリングを開始し、ボンディングに成功すると、その端末を1台登録します。登録後は、再起動しても保存済みの鍵で暗号化できた登録端末だけがNUSとBattery Serviceを使えます。鍵は本体のNVSに保存します。
+
+登録済みの場合、USBドライブのルートに `ble_pairing.json` を表示します。ファイルには登録端末の識別用MACアドレス、アドレス種別、取得できた場合はGAP Device Nameを記録します。USB接続中に初めて登録した場合は、OSの「安全な取り外し」の後にUSBを接続し直すと表示されます。
+
+機種変更などで解除するときは、USBドライブ上の `ble_pairing.json` を削除し、OSの「安全な取り外し」を実行してから本体を再起動します。解除後は次にボンディングが成功した端末を登録し、その時点でファイルを再び表示します。同じスマホを再登録する場合は、スマホ側に残っているCloudBaseVarioのペアリングも解除してからやり直してください。
+
 ---
 
 ## 2. アプリケーションレイヤー（データプロトコル）

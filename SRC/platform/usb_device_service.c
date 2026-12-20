@@ -24,6 +24,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "mbedtls/platform_util.h"
+#include "platform/ble_pairing.h"
 #include "platform/board.h"
 #include "platform/board_identity_storage.h"
 #include "platform/imu_calibration_storage.h"
@@ -41,6 +42,7 @@
 #define CONFIG_PARTITION_LABEL "config"
 #define CONFIG_MOUNT_PATH "/config"
 #define NORMAL_MOUNT_PATH "/msc"
+#define NORMAL_PAIRING_PATH NORMAL_MOUNT_PATH "/" BLE_PAIRING_FILENAME
 #define CONFIG_VOLUME_LABEL "CBVARIO"
 #define RECOVERY_MOUNT_PATH "/update"
 #define RECOVERY_VOLUME_LABEL "CBVUPDATE"
@@ -88,6 +90,9 @@ static tinyusb_msc_storage_handle_t msc_storage;
 static uint8_t *normal_psram_buffer;
 static bool normal_config_mounted;
 static bool normal_storage_active;
+/* Protected by storage_io_mutex; only a successful export can authorize deletion. */
+static bool pairing_export_current;
+static ble_pairing_peer_t exported_pairing_peer;
 static bool normal_stop_save_pending;
 static uint8_t *recovery_psram_buffer;
 static bool recovery_config_mounted;
@@ -1060,6 +1065,11 @@ static void tinyusb_device_event(tinyusb_event_t *event, void *arg) {
         (void) xSemaphoreGive(msc_policy_mutex);
     }
     if (event->id == TINYUSB_EVENT_DETACHED) {
+        if (normal_storage_active && storage_io_mutex != NULL &&
+            xSemaphoreTake(storage_io_mutex, portMAX_DELAY) == pdTRUE) {
+            pairing_export_current = false;
+            (void) xSemaphoreGive(storage_io_mutex);
+        }
         storage_mode_request_forced_exit();
     }
 }
@@ -1083,20 +1093,33 @@ static void cdc_line_state_changed(int itf, cdcacm_event_t *event) {
 
 static void msc_storage_event(tinyusb_msc_storage_handle_t handle,
                               tinyusb_msc_event_t *event, void *arg) {
-    (void) handle;
     (void) arg;
     if (event == NULL || storage_io_mutex == NULL) {
         return;
     }
 
     if (event->id == TINYUSB_MSC_EVENT_MOUNT_START) {
+        bool publish_pairing = false;
         storage_mode_request_forced_exit();
         (void) xSemaphoreTake(storage_io_mutex, portMAX_DELAY);
         storage_transition_locked = true;
         portENTER_CRITICAL(&state_lock);
         storage_transition_from = usb_diagnostics.storage_owner;
+        publish_pairing = handle == msc_storage && normal_storage_active &&
+                          msc_exposure_enabled &&
+                          storage_transition_from == USB_STORAGE_APP_OWNED &&
+                          event->mount_point == TINYUSB_MSC_STORAGE_MOUNT_APP;
         usb_diagnostics.storage_owner = USB_STORAGE_SWITCHING;
         portEXIT_CRITICAL(&state_lock);
+        if (publish_pairing && !pairing_export_current) {
+            esp_err_t ret = ble_pairing_export_file(NORMAL_PAIRING_PATH,
+                                                    &exported_pairing_peer);
+            /* Also preserve a failed export through rollback after a failed eject. */
+            pairing_export_current = true;
+            if (ret != ESP_OK) {
+                ESP_LOGW(TAG, "BLE pairing file export failed: %s", esp_err_to_name(ret));
+            }
+        }
         return;
     }
 
@@ -1134,7 +1157,7 @@ static void msc_storage_event(tinyusb_msc_storage_handle_t handle,
     }
 }
 
-static esp_err_t normal_commit_files(void) {
+static esp_err_t normal_commit_files(bool safe_eject) {
     tinyusb_msc_psram_diagnostics_t psram = {0};
     FATFS *fatfs = NULL;
     DWORD free_clusters = 0U;
@@ -1166,6 +1189,13 @@ static esp_err_t normal_commit_files(void) {
         ret = msc_file_sync(NORMAL_MOUNT_PATH, CONFIG_MOUNT_PATH,
                             "mc_data.json", MC_DATA_MAX_BYTES, &changed);
     }
+    if (ret == ESP_OK && safe_eject && pairing_export_current) {
+        ret = ble_pairing_commit_deletion(NORMAL_PAIRING_PATH,
+                                          &exported_pairing_peer);
+        if (ret == ESP_OK) {
+            pairing_export_current = false;
+        }
+    }
 done:
     usb_device_storage_end_app_io();
     return ret;
@@ -1179,7 +1209,7 @@ static esp_err_t normal_eject_commit(tinyusb_msc_storage_handle_t handle,
     if (handle != msc_storage || !usb_device_vbus_present()) {
         ret = ESP_ERR_INVALID_STATE;
     } else {
-        ret = normal_commit_files();
+        ret = normal_commit_files(true);
     }
     portENTER_CRITICAL(&state_lock);
     usb_diagnostics.last_eject_save_result = ret;
@@ -1205,7 +1235,7 @@ static esp_err_t normal_stop_commit(void) {
         msc_storage == NULL) {
         return ESP_OK;
     }
-    ret = normal_commit_files();
+    ret = normal_commit_files(false);
     portENTER_CRITICAL(&state_lock);
     usb_diagnostics.last_stop_save_result = ret;
     normal_stop_save_pending =

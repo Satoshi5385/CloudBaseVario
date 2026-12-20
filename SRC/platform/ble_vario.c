@@ -20,6 +20,7 @@
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "os/os_mbuf.h"
+#include "platform/ble_pairing.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 
@@ -87,6 +88,7 @@ static const ble_uuid16_t battery_level_status_uuid =
 
 /* BLE connection state is shared between the NimBLE host and system tasks. */
 static portMUX_TYPE ble_state_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint16_t physical_connection_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t connection_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t nus_tx_value_handle = 0U;
 static uint16_t battery_level_value_handle = 0U;
@@ -111,6 +113,8 @@ static uint32_t connection_interval_us =
 static uint16_t negotiated_att_mtu = BLE_DEFAULT_ATT_MTU;
 static int64_t last_notify_success_us = 0;
 static TaskHandle_t tx_wakeup_task;
+/* CCCD changes can precede the authorization of a reconnecting link. */
+static bool gap_nus_subscribed;
 
 static int ble_gap_event_handler(struct ble_gap_event *event, void *context);
 static int ble_start_advertising(void);
@@ -235,14 +239,26 @@ static bool ble_is_stopping(void) {
     return stopping;
 }
 
+static bool ble_link_authorized(uint16_t handle, bool local_read) {
+    bool authorized = false;
+    portENTER_CRITICAL(&ble_state_lock);
+    authorized = !stop_requested && connection_handle != BLE_HS_CONN_HANDLE_NONE &&
+                 (handle == connection_handle ||
+                  (local_read && handle == BLE_HS_CONN_HANDLE_NONE));
+    portEXIT_CRITICAL(&ble_state_lock);
+    return authorized;
+}
+
 static int nus_access_callback(uint16_t connection, uint16_t attribute,
                                struct ble_gatt_access_ctxt *context, void *callback_context) {
-    (void) connection;
     (void) attribute;
     (void) callback_context;
 
     if (context == NULL) {
         return BLE_ATT_ERR_UNLIKELY;
+    }
+    if (!ble_link_authorized(connection, false)) {
+        return BLE_ATT_ERR_INSUFFICIENT_ENC;
     }
     if (context->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
         /* RX is accepted but intentionally not interpreted as a command. */
@@ -262,12 +278,15 @@ static int battery_access_callback(
     uint16_t uuid = 0U;
     size_t value_size = 0U;
 
-    (void) connection;
     (void) attribute;
     (void) callback_context;
 
     if (context == NULL || context->chr == NULL) {
         return BLE_ATT_ERR_UNLIKELY;
+    }
+    /* NimBLE reads the value locally when formatting a Battery notification. */
+    if (!ble_link_authorized(connection, true)) {
+        return BLE_ATT_ERR_INSUFFICIENT_ENC;
     }
     if (context->op != BLE_GATT_ACCESS_OP_READ_CHR) {
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
@@ -382,6 +401,11 @@ static int ble_start_advertising(void) {
     advertising_parameters.itvl_min = BLE_GAP_ADV_ITVL_MS(BLE_ADVERTISING_INTERVAL_MS);
     advertising_parameters.itvl_max = BLE_GAP_ADV_ITVL_MS(BLE_ADVERTISING_INTERVAL_MS);
 
+    rc = ble_pairing_prepare_advertising(&advertising_parameters);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "failed to configure BLE connection filter: %d", rc);
+        return rc;
+    }
     rc = ble_gap_adv_start(own_address_type, NULL, BLE_HS_FOREVER, &advertising_parameters,
                            ble_gap_event_handler, NULL);
     if (rc != 0) {
@@ -431,6 +455,70 @@ static void ble_update_connection_parameters(uint16_t handle) {
     }
 }
 
+static void ble_authorize_link(uint16_t handle) {
+    uint16_t mtu = ble_att_mtu(handle);
+    app_bluetooth_tx_power_t tx_power = APP_BLUETOOTH_TX_POWER_LOW;
+
+    ble_set_connection_state(handle, false);
+    portENTER_CRITICAL(&ble_state_lock);
+    if (mtu >= BLE_DEFAULT_ATT_MTU) {
+        negotiated_att_mtu = mtu;
+    }
+    tx_power = configured_tx_power;
+    portEXIT_CRITICAL(&ble_state_lock);
+    ble_update_connection_parameters(handle);
+    if (gap_nus_subscribed) {
+        ble_set_connection_state(handle, true);
+    }
+    (void) ble_vario_apply_tx_power(tx_power);
+    ble_request_connection_parameters(handle);
+    ESP_LOGI(TAG, "peer connected");
+}
+
+static void ble_reject_link(uint16_t handle) {
+    ble_set_connection_state(BLE_HS_CONN_HANDLE_NONE, false);
+    int rc = ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
+    if (rc != 0 && rc != BLE_HS_EALREADY && rc != BLE_HS_ENOTCONN) {
+        ESP_LOGW(TAG, "failed to terminate unauthorized link: %d", rc);
+    }
+}
+
+static void ble_handle_connect(uint16_t handle) {
+    gap_nus_subscribed = false;
+    portENTER_CRITICAL(&ble_state_lock);
+    physical_connection_handle = handle;
+    portEXIT_CRITICAL(&ble_state_lock);
+
+    if (ble_is_stopping()) {
+        ble_reject_link(handle);
+        return;
+    }
+    switch (ble_pairing_check_connection(handle)) {
+    case BLE_PAIRING_LINK_OPEN:
+        ble_authorize_link(handle);
+        break;
+    case BLE_PAIRING_LINK_PENDING: {
+        /* Only a previously registered peer is asked to restore encryption. */
+        int rc = ble_gap_security_initiate(handle);
+        if (rc != 0 && rc != BLE_HS_EALREADY) {
+            ble_reject_link(handle);
+        }
+        break;
+    }
+    default:
+        ble_reject_link(handle);
+        break;
+    }
+}
+
+static void ble_handle_disconnect(void) {
+    portENTER_CRITICAL(&ble_state_lock);
+    physical_connection_handle = BLE_HS_CONN_HANDLE_NONE;
+    portEXIT_CRITICAL(&ble_state_lock);
+    gap_nus_subscribed = false;
+    ble_set_connection_state(BLE_HS_CONN_HANDLE_NONE, false);
+}
+
 static int ble_gap_event_handler(struct ble_gap_event *event, void *context) {
     (void) context;
 
@@ -441,16 +529,7 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *context) {
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
-            app_bluetooth_tx_power_t tx_power = APP_BLUETOOTH_TX_POWER_LOW;
-
-            ble_set_connection_state(event->connect.conn_handle, false);
-            ble_update_connection_parameters(event->connect.conn_handle);
-            portENTER_CRITICAL(&ble_state_lock);
-            tx_power = configured_tx_power;
-            portEXIT_CRITICAL(&ble_state_lock);
-            (void) ble_vario_apply_tx_power(tx_power);
-            ble_request_connection_parameters(event->connect.conn_handle);
-            ESP_LOGI(TAG, "peer connected");
+            ble_handle_connect(event->connect.conn_handle);
         } else if (!ble_is_stopping()) {
             (void) ble_start_advertising();
         } else {
@@ -459,18 +538,35 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *context) {
         break;
 
     case BLE_GAP_EVENT_DISCONNECT:
-        ble_set_connection_state(BLE_HS_CONN_HANDLE_NONE, false);
+        ble_handle_disconnect();
         ESP_LOGI(TAG, "peer disconnected: reason=%d", event->disconnect.reason);
         if (!ble_is_stopping()) {
             (void) ble_start_advertising();
         }
         break;
 
+    case BLE_GAP_EVENT_ENC_CHANGE: {
+        uint16_t handle = event->enc_change.conn_handle;
+        if (ble_is_stopping() ||
+            ble_pairing_encryption_changed(handle, event->enc_change.status) !=
+                BLE_PAIRING_LINK_OPEN) {
+            ble_reject_link(handle);
+        } else if (!ble_link_authorized(handle, false)) {
+            ble_authorize_link(handle);
+        }
+        break;
+    }
+
+    case BLE_GAP_EVENT_REPEAT_PAIRING:
+        return BLE_GAP_REPEAT_PAIRING_IGNORE;
+
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.attr_handle == nus_tx_value_handle) {
-            bool subscribed = event->subscribe.cur_notify != 0U;
-            ble_set_connection_state(event->subscribe.conn_handle, subscribed);
-            ESP_LOGI(TAG, "NUS notifications enabled=%d", subscribed);
+            gap_nus_subscribed = event->subscribe.cur_notify != 0U;
+            if (ble_link_authorized(event->subscribe.conn_handle, false)) {
+                ble_set_connection_state(event->subscribe.conn_handle, gap_nus_subscribed);
+                ESP_LOGI(TAG, "NUS notifications enabled=%d", gap_nus_subscribed);
+            }
         } else if (event->subscribe.attr_handle ==
                    battery_level_value_handle) {
             ble_notify_tx_worker();
@@ -508,7 +604,7 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *context) {
         break;
 
     default:
-        /* Other GAP events do not affect the initial unencrypted profile. */
+        /* Other GAP events do not change link authorization. */
         break;
     }
 
@@ -516,6 +612,7 @@ static int ble_gap_event_handler(struct ble_gap_event *event, void *context) {
 }
 
 static void ble_host_reset(int reason) {
+    ble_handle_disconnect();
     ESP_LOGE(TAG, "NimBLE host reset: reason=%d", reason);
 }
 
@@ -567,6 +664,11 @@ esp_err_t ble_vario_init(app_bluetooth_tx_power_t tx_power) {
 
     ble_hs_cfg.reset_cb = ble_host_reset;
     ble_hs_cfg.sync_cb = ble_host_sync;
+    ret = ble_pairing_init();
+    if (ret != ESP_OK) {
+        (void) nimble_port_deinit();
+        return ret;
+    }
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
@@ -595,6 +697,7 @@ esp_err_t ble_vario_init(app_bluetooth_tx_power_t tx_power) {
     portENTER_CRITICAL(&ble_state_lock);
     stop_requested = false;
     nimble_initialized = true;
+    physical_connection_handle = BLE_HS_CONN_HANDLE_NONE;
     connection_handle = BLE_HS_CONN_HANDLE_NONE;
     notification_subscribed = false;
     negotiated_att_mtu = BLE_DEFAULT_ATT_MTU;
@@ -647,7 +750,7 @@ void ble_vario_begin_shutdown(void) {
         return;
     }
     stop_requested = true;
-    handle = connection_handle;
+    handle = physical_connection_handle;
     notification_subscribed = false;
     advance_link_generation();
     last_notify_success_us = 0;

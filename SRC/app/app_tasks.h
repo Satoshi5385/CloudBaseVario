@@ -36,8 +36,8 @@ void app_tasks_set_switch_preferences(
     const switch_preferences_t *preferences, bool dirty);
 
 /**
- * @brief Play the blocking power-on confirmation sound at the selected volume.
- * @return ESP_OK after complete playback or when muted; otherwise the audio error.
+ * @brief Play the blocking power-on confirmation sound, using small volume when muted.
+ * @return ESP_OK after complete playback; otherwise the audio error.
  */
 esp_err_t app_tasks_play_startup_sound(
     audio_volume_level_t volume_level);

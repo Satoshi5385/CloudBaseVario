@@ -1,4 +1,3 @@
-import re
 import unittest
 from pathlib import Path
 
@@ -42,31 +41,33 @@ class SystemSoundPolicyTests(unittest.TestCase):
         )
         self.assertIn("{BUTTON_SOUND_HZ, BUTTON_SOUND_MS}", TASK_SOURCE)
 
-    def test_sink_status_sounds_use_two_tone_system_sound_steps(self) -> None:
-        self.assertIn("AUDIO_NOTIFICATION_SINK_ENABLED", TASK_SOURCE)
-        self.assertIn("AUDIO_NOTIFICATION_SINK_DISABLED", TASK_SOURCE)
-        self.assertRegex(
-            TASK_SOURCE,
-            re.compile(
-                r"sink_enabled_sound_steps\[\]\s*=\s*\{\s*"
-                r"\{SYSTEM_SOUND_LOW_HZ, SYSTEM_SOUND_LOW_MS\},\s*"
-                r"\{0U, SYSTEM_SOUND_SILENCE_MS\},\s*"
-                r"\{SYSTEM_SOUND_HIGH_HZ, SYSTEM_SOUND_HIGH_MS\},\s*"
-                r"\};",
-                re.DOTALL,
-            ),
+    def test_sink_status_sounds_use_one_long_or_two_short_tones(self) -> None:
+        request = TASK_SOURCE[
+            TASK_SOURCE.index("static void request_sink_status_sound(") :
+            TASK_SOURCE.index("static void apply_audio_overrides(")
+        ]
+        playback = TASK_SOURCE[
+            TASK_SOURCE.index("static void play_latest_button_notification(") :
+            TASK_SOURCE.index("void app_audio_worker_task(")
+        ]
+        self.assertIn(".kind = AUDIO_NOTIFICATION_SINK_DISABLED,", request)
+        self.assertIn(".frequency_hz = frequency_hz,", request)
+        self.assertIn(".repeat_count = 2U,", request)
+        self.assertIn(
+            "if (sink_enabled) {\n"
+            "        request.kind = AUDIO_NOTIFICATION_SINK_ENABLED;\n"
+            "        request.repeat_count = 1U;",
+            request,
         )
+        self.assertIn("#define SINK_ENABLED_SOUND_MS UINT32_C(300)", TASK_SOURCE)
+        self.assertIn("{request.frequency_hz, BUTTON_SOUND_MS}", playback)
         self.assertRegex(
-            TASK_SOURCE,
-            re.compile(
-                r"sink_disabled_sound_steps\[\]\s*=\s*\{\s*"
-                r"\{SYSTEM_SOUND_HIGH_HZ, SYSTEM_SOUND_HIGH_MS\},\s*"
-                r"\{0U, SYSTEM_SOUND_SILENCE_MS\},\s*"
-                r"\{SYSTEM_SOUND_LOW_HZ, SYSTEM_SOUND_LOW_MS\},\s*"
-                r"\};",
-                re.DOTALL,
-            ),
+            playback,
+            r"if \(request.kind == AUDIO_NOTIFICATION_SINK_ENABLED\) \{\s*"
+            r"sink_sound_step.duration_ms = SINK_ENABLED_SOUND_MS;\s*\}\s*"
+            r"steps = &sink_sound_step;",
         )
+        self.assertIn("system_sound_delay(BUTTON_SOUND_SILENCE_MS,", playback)
 
     def test_notifications_use_a_nonblocking_latest_value_queue(self) -> None:
         self.assertIn(
@@ -86,7 +87,7 @@ class SystemSoundPolicyTests(unittest.TestCase):
     def test_selected_volume_prefers_runtime_override(self) -> None:
         function = TASK_SOURCE[
             TASK_SOURCE.index("static audio_volume_level_t selected_volume_level(") :
-            TASK_SOURCE.index("static uint32_t volume_amplifier_mode(")
+            TASK_SOURCE.index("static void request_button_sound(")
         ]
         override = function.index("system->volume_override_active")
         config = function.index("app_resources_copy_config(&config)")
@@ -94,17 +95,36 @@ class SystemSoundPolicyTests(unittest.TestCase):
         self.assertIn("return system->volume_level;", function)
         self.assertIn("return config_volume_level(&config);", function)
 
-    def test_amplifier_mapping_and_mute_contract(self) -> None:
+    def test_system_sound_mute_uses_the_smallest_amplifier_mode(self) -> None:
         function = TASK_SOURCE[
-            TASK_SOURCE.index("static uint32_t volume_amplifier_mode(") :
-            TASK_SOURCE.index("static void request_button_sound(")
+            TASK_SOURCE.index("static uint32_t system_sound_amplifier_mode(") :
+            TASK_SOURCE.index("static system_sound_result_t play_system_sound(")
         ]
         self.assertIn(
             "return (uint32_t) volume_level + UINT32_C(1);", function
         )
-        self.assertIn("case AUDIO_VOLUME_MUTE:", function)
-        self.assertIn("return 0U;", function)
-        self.assertIn("volume_level == AUDIO_VOLUME_MUTE || repeat_count == 0U", TASK_SOURCE)
+        self.assertIn(
+            "case AUDIO_VOLUME_MUTE:\n"
+            "        return (uint32_t) AUDIO_VOLUME_SMALL + UINT32_C(1);",
+            function,
+        )
+
+    def test_mute_queues_notifications_and_disables_vario_audio(self) -> None:
+        requests = TASK_SOURCE[
+            TASK_SOURCE.index("static void request_button_sound(") :
+            TASK_SOURCE.index("static void apply_audio_overrides(")
+        ]
+        overrides = TASK_SOURCE[
+            TASK_SOURCE.index("static void apply_audio_overrides(") :
+            TASK_SOURCE.index("static void toggle_sink_override(")
+        ]
+        self.assertNotIn("AUDIO_VOLUME_MUTE", requests)
+        self.assertEqual(requests.count("xQueueOverwrite(queue, &request)"), 2)
+        self.assertIn(
+            "if (system->volume_level == AUDIO_VOLUME_MUTE) {\n"
+            "            config->audio_enabled = false;",
+            overrides,
+        )
 
     def test_sw1_short_release_changes_volume_but_long_hold_does_not(self) -> None:
         self.assertIn("actions->advance_volume = true;", POLICY_SOURCE)
@@ -113,15 +133,44 @@ class SystemSoundPolicyTests(unittest.TestCase):
         self.assertIn("if (switch_actions.advance_volume)", TASK_SOURCE)
         self.assertIn("next_volume_level(snapshot.volume_level)", TASK_SOURCE)
 
+    def test_sw1_switching_to_mute_uses_a_lower_confirmation_tone(self) -> None:
+        start = TASK_SOURCE.index("if (switch_actions.advance_volume)")
+        end = TASK_SOURCE.index("if (switch_actions.toggle_sink)", start)
+        block = TASK_SOURCE[start:end]
+        self.assertIn("kind = AUDIO_NOTIFICATION_BUTTON;", block)
+        self.assertRegex(
+            block,
+            r"(?s)next_volume_level\(snapshot.volume_level\).*?"
+            r"if \(snapshot.volume_level == AUDIO_VOLUME_MUTE\) \{\s*"
+            r"kind = AUDIO_NOTIFICATION_VOLUME_MUTED;\s*\}\s*"
+            r"request_button_sound\(kind, snapshot.volume_level, 1U\);",
+        )
+        self.assertIn("#define SYSTEM_SOUND_LOW_HZ UINT32_C(700)", TASK_SOURCE)
+        self.assertRegex(
+            TASK_SOURCE,
+            r"volume_muted_sound_steps\[\] = \{\s*"
+            r"\{SYSTEM_SOUND_LOW_HZ, BUTTON_SOUND_MS\},\s*\};",
+        )
+        self.assertIn(
+            "request.kind == AUDIO_NOTIFICATION_VOLUME_MUTED) {\n"
+            "            steps = volume_muted_sound_steps;",
+            TASK_SOURCE,
+        )
+
     def test_sw2_toggles_sink_and_requests_the_resulting_status_sound(self) -> None:
         self.assertIn("actions->toggle_sink = true;", POLICY_SOURCE)
         start = TASK_SOURCE.index("if (switch_actions.toggle_sink)")
         end = TASK_SOURCE.index("if (switch_actions.select_next_profile", start)
         block = TASK_SOURCE[start:end]
-        toggle = block.index("toggle_sink_override(&snapshot);")
+        toggle = block.index("toggle_sink_override(&snapshot, sink_config.sink_enabled);")
         request = block.index("request_sink_status_sound(")
         self.assertLess(toggle, request)
-        self.assertIn("snapshot.sink_enabled_override", block)
+        self.assertIn("app_resources_copy_config(&sink_config)", block)
+        self.assertRegex(
+            block,
+            r"request_sink_status_sound\(selected_volume_level\(&snapshot\),\s*"
+            r"snapshot.sink_enabled_override,\s*sink_config.sink_freq_start_hz\);",
+        )
 
     def test_sw3_selects_profile_and_preserves_calibration_hold(self) -> None:
         self.assertGreaterEqual(
@@ -130,6 +179,11 @@ class SystemSoundPolicyTests(unittest.TestCase):
         self.assertIn("SYSTEM_POLICY_IMU_SKIP_HOLD_MS", POLICY_SOURCE)
         self.assertIn("if (switch_actions.request_calibration_skip)", TASK_SOURCE)
         self.assertIn("APP_EVENT_IMU_ACCEL_CALIBRATION_SKIP_REQUEST", TASK_SOURCE)
+        self.assertRegex(
+            TASK_SOURCE,
+            r"request_button_sound\(AUDIO_NOTIFICATION_BUTTON,\s*"
+            r"selected_volume_level\(snapshot\),\s*snapshot->parameter_number\);",
+        )
 
     def test_audio_task_prioritizes_system_and_button_sounds(self) -> None:
         audio_task = TASK_SOURCE[
@@ -149,14 +203,15 @@ class SystemSoundPolicyTests(unittest.TestCase):
         self.assertNotIn("APP_EVENT_STARTUP_SOUND_", TASK_SOURCE)
         self.assertNotIn("APP_EVENT_STARTUP_SOUND_", RESOURCE_HEADER)
 
-    def test_power_sounds_use_current_volume_without_fixed_gain(self) -> None:
-        self.assertNotIn("SYSTEM_SOUND_AMPLIFIER_MODE", TASK_SOURCE)
-        self.assertIn(
-            "esp_err_t app_workers_play_startup_sound(", TASK_SOURCE
-        )
-        self.assertIn("volume_amplifier_mode(volume_level)", TASK_SOURCE)
-        self.assertIn("selected_volume_level(&system)", TASK_SOURCE)
-        self.assertIn("if (amplifier_mode == 0U)", TASK_SOURCE)
+    def test_playback_uses_the_shared_system_sound_volume_mapping(self) -> None:
+        playback = TASK_SOURCE[
+            TASK_SOURCE.index("static system_sound_result_t play_system_sound(") :
+            TASK_SOURCE.index("static uint32_t shutdown_remaining_ms(")
+        ]
+        self.assertIn("system_sound_amplifier_mode(volume_level)", playback)
+        self.assertIn("0U, false, volume_level, &output_error);", playback)
+        self.assertIn("request.volume_level, NULL)", playback)
+        self.assertIn("selected_volume_level(&system), NULL);", playback)
 
 if __name__ == "__main__":
     unittest.main()

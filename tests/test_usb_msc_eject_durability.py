@@ -141,10 +141,10 @@ class UsbMscEjectDurabilityTests(unittest.TestCase):
         self.assertIn("msc_storage_request_mount", mount_all)
         self.assertIn("ESP_ERR_NOT_FINISHED", mount_all)
 
-    def test_only_normal_eject_commits_two_files(self) -> None:
+    def test_normal_eject_commits_settings_calibration_and_pairing_deletion(self) -> None:
         files = function_body(
             USB_SERVICE,
-            "static esp_err_t normal_commit_files(void) {",
+            "static esp_err_t normal_commit_files(bool safe_eject) {",
             "static esp_err_t normal_eject_commit(tinyusb_msc_storage_handle_t handle,\n"
             "                                      void *arg) {",
         )
@@ -157,9 +157,12 @@ class UsbMscEjectDurabilityTests(unittest.TestCase):
         self.assertIn('"setting.json"', files)
         self.assertIn('"mc_data.json"', files)
         self.assertNotIn("UPDATE.BIN", files)
-        self.assertIn("ret = normal_commit_files();", commit)
+        self.assertIn("ret = normal_commit_files(true);", commit)
+        self.assertIn("normal_commit_files(false)", commit)
+        self.assertIn("ret == ESP_OK && safe_eject && pairing_export_current", files)
+        self.assertIn("ble_pairing_commit_deletion(NORMAL_PAIRING_PATH,", files)
         self.assertLess(
-            commit.index("ret = normal_commit_files();"),
+            commit.index("ret = normal_commit_files(true);"),
             commit.index("usb_diagnostics.durable_eject_count++"),
         )
         install = function_body(
@@ -169,6 +172,17 @@ class UsbMscEjectDurabilityTests(unittest.TestCase):
         )
         self.assertIn("if (normal_mode)", install)
         self.assertIn("driver_config.eject_callback = normal_eject_commit", install)
+
+    def test_pairing_export_is_tied_to_the_msc_handoff(self) -> None:
+        mount = function_body(
+            USB_SERVICE,
+            "static void msc_storage_event(",
+            "static esp_err_t normal_commit_files(",
+        )
+        self.assertIn("msc_exposure_enabled", mount)
+        self.assertIn("storage_transition_from == USB_STORAGE_APP_OWNED", mount)
+        self.assertIn("if (publish_pairing && !pairing_export_current)", mount)
+        self.assertIn("ble_pairing_export_file(NORMAL_PAIRING_PATH,", mount)
 
     def test_usb_stop_saves_only_after_accepted_writes_and_app_mount(self) -> None:
         stop = function_body(

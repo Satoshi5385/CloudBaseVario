@@ -231,11 +231,24 @@ class BleBatteryServicePolicyTests(unittest.TestCase):
             "ble_vario_apply_tx_power(config.bluetooth_tx_power)",
             BLE_WORKER_SOURCE,
         )
-        connect = BLE_SOURCE.index("case BLE_GAP_EVENT_CONNECT:")
-        disconnect = BLE_SOURCE.index("case BLE_GAP_EVENT_DISCONNECT:")
+        connect = BLE_SOURCE.index("static void ble_authorize_link(")
+        disconnect = BLE_SOURCE.index("static void ble_reject_link(")
         self.assertIn(
             "ble_vario_apply_tx_power(tx_power)", BLE_SOURCE[connect:disconnect]
         )
+
+    def test_locked_reconnection_waits_for_encryption(self) -> None:
+        connect = BLE_SOURCE.index("static void ble_handle_connect(")
+        disconnect = BLE_SOURCE.index("static void ble_handle_disconnect(")
+        encryption = BLE_SOURCE.index("case BLE_GAP_EVENT_ENC_CHANGE:")
+        subscribe = BLE_SOURCE.index("case BLE_GAP_EVENT_SUBSCRIBE:")
+        self.assertIn("case BLE_PAIRING_LINK_PENDING:", BLE_SOURCE[connect:disconnect])
+        self.assertIn("ble_gap_security_initiate(handle)", BLE_SOURCE[connect:disconnect])
+        self.assertIn(
+            "ble_pairing_encryption_changed(handle, event->enc_change.status)",
+            BLE_SOURCE[encryption:subscribe],
+        )
+        self.assertIn("BLE_GAP_REPEAT_PAIRING_IGNORE", BLE_SOURCE[encryption:subscribe])
 
     def test_lk8ex1_percent_uses_protocol_offset(self) -> None:
         self.assertIn(
