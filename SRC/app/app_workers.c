@@ -1,13 +1,11 @@
 #include "app/app_workers.h"
 
-#include <errno.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -58,7 +56,6 @@
 #define GPS_MONITOR_HEARTBEAT_US INT64_C(1000000)
 #define BATTERY_SAMPLE_PERIOD_MS UINT32_C(100)
 #define POWER_OFF_HOLD_MS SYSTEM_POLICY_POWER_OFF_HOLD_MS
-#define IMU_CALIBRATION_SKIP_HOLD_MS SYSTEM_POLICY_IMU_SKIP_HOLD_MS
 #define SHUTDOWN_DEADLINE_MS SYSTEM_POLICY_SHUTDOWN_DEADLINE_MS
 #define SAFE_STOP_QUALIFICATION_PERIOD_MS UINT32_C(10)
 #define SAFE_STOP_WATCHDOG_PERIOD_MS UINT32_C(1000)
@@ -2827,22 +2824,6 @@ static bool console_writef(const char *format, ...) {
     return false;
 }
 
-static bool console_parameter_index(const char *name, size_t *index_out) {
-    if (name == NULL || index_out == NULL) {
-        return false;
-    }
-    for (size_t index = 0U; index < app_config_parameter_count(); index++) {
-        app_parameter_info_t info = {0};
-
-        if (app_config_parameter_info(index, &info) &&
-            strcasecmp(name, info.name) == 0) {
-            *index_out = index;
-            return true;
-        }
-    }
-    return false;
-}
-
 static void console_print_parameter(const app_config_t *config, size_t index) {
     app_parameter_info_t info = {0};
     char value[48] = {0};
@@ -2851,22 +2832,6 @@ static void console_print_parameter(const app_config_t *config, size_t index) {
         app_config_format_value(config, index, value, sizeof(value))) {
         console_writef("%s=%s\r\n", info.name, value);
     }
-}
-
-static bool console_parse_float(const char *text, float *value) {
-    char *end = NULL;
-    float parsed = 0.0f;
-
-    if (text == NULL || value == NULL || text[0] == '\0') {
-        return false;
-    }
-    errno = 0;
-    parsed = strtof(text, &end);
-    if (errno != 0 || end == text || *end != '\0' || !isfinite(parsed)) {
-        return false;
-    }
-    *value = parsed;
-    return true;
 }
 
 static bool console_write_monitor_line(void) {
@@ -3502,7 +3467,7 @@ static void console_handle_parameter(char *tokens[], size_t token_count) {
     if (strcasecmp(tokens[1], "GET") == 0 && token_count == 3U) {
         size_t index = 0U;
 
-        if (!console_parameter_index(tokens[2], &index)) {
+        if (!app_config_parameter_index(tokens[2], &index)) {
             console_writef("ERR UNKNOWN_PARAMETER\r\n");
             return;
         }
@@ -3563,12 +3528,12 @@ static void console_handle_debug(char *tokens[], size_t token_count) {
         bool pressure_valid = token_count == 4U;
         int32_t pressure_pa_x100 = 0;
 
-        if (!console_parse_float(tokens[2], &climb_rate_mps)) {
+        if (!app_config_parse_float(tokens[2], &climb_rate_mps)) {
             console_writef("ERR INVALID_VARIO\r\n");
             return;
         }
         if (pressure_valid) {
-            if (!console_parse_float(tokens[3], &pressure_pa) ||
+            if (!app_config_parse_float(tokens[3], &pressure_pa) ||
                 pressure_pa < 30000.0f || pressure_pa > 125000.0f) {
                 console_writef("ERR INVALID_PRESSURE\r\n");
                 return;

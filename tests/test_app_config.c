@@ -215,7 +215,26 @@ static void test_rejected_profile_edit_leaves_both_scopes_unchanged(void) {
     assert(saved.lift_end_mps == original.lift_end_mps);
 }
 
+static void test_console_lookup_and_number_parsing(void) {
+    app_parameter_info_t info;
+    size_t index = SIZE_MAX;
+    float value = 0.0f;
+
+    assert(!app_config_parameter_index("lift_start", &index));
+    assert(index == SIZE_MAX);
+    assert(app_config_parameter_index("Lift_Start_Mps", &index));
+    assert(app_config_parameter_info(index, &info));
+    assert(strcmp(info.name, "lift_start_mps") == 0);
+    assert(app_config_parse_float("-1.25e1", &value));
+    assert(value == -12.5f);
+    assert(!app_config_parse_float("1.2m", &value));
+    assert(!app_config_parse_float("nan", &value));
+    assert(!app_config_parse_float("1e500", &value));
+    assert(value == -12.5f);
+}
+
 int main(void) {
+    test_console_lookup_and_number_parsing();
     test_parameter_contract();
     test_parameter_profile_contract();
     test_invalid_text_preserves_runtime_values();

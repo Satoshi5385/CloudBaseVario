@@ -119,6 +119,10 @@ static const app_parameter_descriptor_t *find_parameter(const char *name,
     return NULL;
 }
 
+bool app_config_parameter_index(const char *name, size_t *index_out) {
+    return index_out != NULL && find_parameter(name, index_out) != NULL;
+}
+
 static void write_value(app_config_t *config,
                         const app_parameter_descriptor_t *descriptor,
                         app_parameter_value_t value) {
@@ -477,11 +481,11 @@ static bool parse_uint32(const char *text, uint32_t *value) {
     return true;
 }
 
-static bool parse_float(const char *text, float *value) {
+bool app_config_parse_float(const char *text, float *value) {
     char *end = NULL;
     float parsed = 0.0f;
 
-    if (text == NULL || text[0] == '\0') {
+    if (text == NULL || value == NULL || text[0] == '\0') {
         return false;
     }
     errno = 0;
@@ -573,7 +577,7 @@ bool app_config_set_text(app_config_t *config, const char *name,
         parsed = parse_uint32(text, &value.uint32);
         break;
     case APP_PARAMETER_FLOAT:
-        parsed = parse_float(text, &value.real);
+        parsed = app_config_parse_float(text, &value.real);
         break;
     case APP_PARAMETER_ENUM:
         parsed = app_config_parse_enum_value(name, text,
