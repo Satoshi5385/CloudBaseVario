@@ -8,13 +8,16 @@ build_dir="${CI_BUILD_DIR:-build}"
 test_bin_dir=""
 
 cd "${repo_root}"
-git config --global --add safe.directory "${GITHUB_WORKSPACE:-${repo_root}}"
 
 section() {
     printf '\n==> %s\n' "$1"
 }
 
 run_idf() {
+    # Trust the bind mount only for the build process in the CI container.
+    if [[ -n "${GITHUB_WORKSPACE:-}" ]]; then
+        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$repo_root"
+    fi
     if [[ -n "${CI_BUILD_DIR:-}" ]]; then
         /opt/esp/entrypoint.sh idf.py -B "${build_dir}" \
             -D "SDKCONFIG=${repo_root}/sdkconfig.ci" "$@"
@@ -48,11 +51,16 @@ compile_and_run() {
 
 run_host_c_tests() (
     section "Build and run host C tests"
+    local cjson_dir="${CJSON_DIR:-managed_components/espressif__cjson/cJSON}"
     test_bin_dir="$(mktemp -d)"
     trap 'rm -rf -- "${test_bin_dir}"' EXIT
 
+    compile_and_run test_app_config \
+        -I SRC tests/test_app_config.c SRC/domain/app_config.c -lm
     compile_and_run test_auto_power_off \
         -I SRC tests/test_auto_power_off.c SRC/domain/auto_power_off.c -lm
+    compile_and_run test_gps_nmea \
+        -I SRC tests/test_gps_nmea.c SRC/domain/gps_nmea.c -lm
     compile_and_run test_flight_state \
         -I SRC tests/test_flight_state.c SRC/domain/flight_state.c -lm
     compile_and_run test_imu_motion \
@@ -72,13 +80,16 @@ run_host_c_tests() (
         -I SRC tests/test_board_info.c SRC/domain/board_identity.c \
         SRC/domain/board_info.c SRC/domain/firmware_metadata.c \
         SRC/domain/firmware_authentication.c
+    compile_and_run test_vario_estimator \
+        -I SRC tests/test_vario_estimator.c SRC/domain/vario_estimator.c -lm
     compile_and_run test_vario_audio \
         -I SRC tests/test_vario_audio.c SRC/domain/app_config.c \
         SRC/domain/vario_audio.c -lm
     compile_and_run test_audio_simulation \
         -I SRC tests/test_audio_simulation.c SRC/domain/app_config.c \
-        SRC/domain/vario_audio.c SRC/domain/audio_simulation.c \
-        SRC/domain/console_line_reader.c -lm
+        SRC/domain/vario_audio.c SRC/domain/audio_simulation.c -lm
+    compile_and_run test_console_line_reader \
+        -I SRC tests/test_console_line_reader.c SRC/domain/console_line_reader.c
     compile_and_run test_system_policy \
         -I SRC tests/test_system_policy.c SRC/domain/system_policy.c
     compile_and_run test_switch_check \
@@ -90,6 +101,8 @@ run_host_c_tests() (
         -I SRC tests/test_imu_calibration_controller.c \
         SRC/domain/imu_calibration_controller.c SRC/domain/imu_fusion.c \
         SRC/domain/app_config.c -lm
+    compile_and_run test_battery_level \
+        -I SRC tests/test_battery_level.c SRC/domain/battery_level.c -lm
     compile_and_run test_lk8ex1 \
         -I SRC tests/test_lk8ex1.c SRC/domain/lk8ex1.c \
         SRC/domain/battery_level.c -lm
@@ -110,12 +123,16 @@ run_host_c_tests() (
         -I components/esp_tinyusb/include_private \
         tests/test_storage_psram_buffer.c \
         components/esp_tinyusb/storage_psram_buffer.c
+    if [[ ! -f "$cjson_dir/cJSON.c" || ! -f "$cjson_dir/cJSON.h" ]]; then
+        echo "Run the ESP-IDF configure stage or set CJSON_DIR to the cJSON source directory." >&2
+        return 1
+    fi
     compile_and_run test_config_json \
         -I tests/host_stubs -I SRC \
-        -I managed_components/espressif__cjson/cJSON \
+        -I "$cjson_dir" \
         tests/test_config_json.c SRC/platform/config_json.c \
         SRC/domain/app_config.c \
-        managed_components/espressif__cjson/cJSON/cJSON.c -lm
+        "$cjson_dir/cJSON.c" -lm
 
 )
 
