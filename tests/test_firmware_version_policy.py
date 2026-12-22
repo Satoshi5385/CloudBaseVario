@@ -15,7 +15,7 @@ AUTH_SOURCE = (ROOT / "SRC/platform/firmware_auth.c").read_text(
 AUTH_HEADER = (ROOT / "SRC/platform/firmware_auth.h").read_text(
     encoding="utf-8"
 )
-WORKER_SOURCE = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+WORKER_SOURCE = (ROOT / "SRC/app/console_diagnostics.c").read_text(encoding="utf-8")
 
 
 class FirmwareVersionPolicyTests(unittest.TestCase):

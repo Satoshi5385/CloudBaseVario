@@ -1,4 +1,6 @@
 from pathlib import Path
+
+from tests.worker_source import worker_sources
 import re
 import unittest
 
@@ -6,7 +8,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 GPS_WORKER = (ROOT / "SRC/app/gps_worker.c").read_text(encoding="utf-8")
 GPS_PLATFORM = (ROOT / "SRC/platform/gps_l96.c").read_text(encoding="utf-8")
-APP_WORKERS = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+APP_WORKERS = worker_sources(
+    "app_workers.c",
+    "console_worker.c",
+    "console_diagnostics.c",
+)
 APP_TASKS = (ROOT / "SRC/app/app_tasks.c").read_text(encoding="utf-8")
 APP_EVENTS = (ROOT / "SRC/app/app_events.h").read_text(encoding="utf-8")
 APP_RESOURCES = (ROOT / "SRC/app/app_resources.c").read_text(encoding="utf-8")

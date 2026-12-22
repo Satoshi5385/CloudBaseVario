@@ -1,9 +1,14 @@
 import unittest
 from pathlib import Path
 
+from tests.worker_source import worker_function, worker_sources
+
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKERS = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+WORKERS = worker_sources(
+    "safe_stop_service.c",
+    "console_worker.c",
+)
 USB = (ROOT / "SRC/platform/usb_device_service.c").read_text(
     encoding="utf-8"
 )
@@ -28,10 +33,7 @@ class LowPowerSafeStopPolicyTests(unittest.TestCase):
         self.assertIn(
             "#define CONSOLE_DISCONNECTED_POLL_MS UINT32_C(250)", WORKERS
         )
-        console = WORKERS[
-            WORKERS.index("void app_console_worker_task") :
-            WORKERS.index("void app_workers_run_fatal_fallback")
-        ]
+        console = worker_function(WORKERS, "void app_console_worker_task")
         self.assertIn("if (connected && !previously_connected)", console)
         self.assertIn("else if (!connected)", console)
         self.assertIn("if (connected && now_us >= next_monitor_us)", console)
@@ -68,10 +70,7 @@ class LowPowerSafeStopPolicyTests(unittest.TestCase):
         self.assertIn("storage->deffered_writes", TINYUSB_MSC)
 
     def test_runtime_shutdown_stops_usb_before_enabling_sleep(self) -> None:
-        shutdown = WORKERS[
-            WORKERS.index("static void request_power_off") :
-            WORKERS.index("void app_system_worker_task")
-        ]
+        shutdown = worker_function(WORKERS, "void request_power_off")
         self.assertLess(
             shutdown.index("usb_device_stop();"),
             shutdown.index("board_set_power_hold(false)"),

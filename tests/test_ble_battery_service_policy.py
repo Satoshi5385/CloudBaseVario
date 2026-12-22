@@ -17,7 +17,7 @@ BLE_HEADER = (ROOT / "SRC/platform/ble_vario.h").read_text(encoding="utf-8")
 BATTERY_HEADER = (ROOT / "SRC/domain/battery_level.h").read_text(encoding="utf-8")
 TASK_SOURCE = "\n".join(
     (ROOT / path).read_text(encoding="utf-8")
-    for path in ("SRC/app/app_workers.c", "SRC/app/ble_tx_worker.c")
+    for path in ("SRC/app/system_worker.c", "SRC/app/ble_tx_worker.c")
 )
 BLE_WORKER_SOURCE = (ROOT / "SRC/app/ble_tx_worker.c").read_text(
     encoding="utf-8"

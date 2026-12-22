@@ -18,7 +18,7 @@ BUFFER = (ROOT / "components/esp_tinyusb/storage_psram_buffer.c").read_text(
 HEADER = (ROOT / "components/esp_tinyusb/include/tinyusb_msc.h").read_text(
     encoding="utf-8"
 )
-DIAG = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+DIAG = (ROOT / "SRC/app/console_diagnostics.c").read_text(encoding="utf-8")
 PENDING = (ROOT / "SRC/domain/firmware_pending_record.h").read_text(
     encoding="utf-8"
 )

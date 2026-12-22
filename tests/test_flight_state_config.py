@@ -14,7 +14,7 @@ DEFAULT_SETTING = ROOT / "DOC" / "default_setting.json"
 SETTING_EDITOR = (ROOT / "DOC" / "setting_editor.html").read_text(
     encoding="utf-8"
 )
-APP_WORKERS = (ROOT / "SRC" / "app" / "app_workers.c").read_text(
+APP_WORKERS = (ROOT / "SRC" / "app" / "console_worker.c").read_text(
     encoding="utf-8"
 )
 

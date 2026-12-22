@@ -11,7 +11,7 @@ BATTERY_SOURCE = (ROOT / "SRC/domain/battery_level.c").read_text(
     encoding="utf-8"
 )
 STARTUP_SOURCE = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
-WORKER_SOURCE = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+WORKER_SOURCE = (ROOT / "SRC/app/system_worker.c").read_text(encoding="utf-8")
 
 
 class LowVoltagePolicyTests(unittest.TestCase):

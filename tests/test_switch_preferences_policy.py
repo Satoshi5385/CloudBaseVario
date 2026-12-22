@@ -2,6 +2,8 @@ import re
 import unittest
 from pathlib import Path
 
+from tests.worker_source import worker_function, worker_sources
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFERENCES_SOURCE = (ROOT / "SRC/platform/switch_preferences.c").read_text(
@@ -11,7 +13,11 @@ PREFERENCES_HEADER = (ROOT / "SRC/platform/switch_preferences.h").read_text(
     encoding="utf-8"
 )
 MAIN_SOURCE = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
-TASK_SOURCE = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+TASK_SOURCE = worker_sources(
+    "system_worker.c",
+    "console_worker.c",
+    "safe_stop_service.c",
+)
 CONFIG_SOURCE = (ROOT / "SRC/domain/app_config.c").read_text(encoding="utf-8")
 STORAGE_SOURCE = (ROOT / "SRC/platform/config_storage.c").read_text(
     encoding="utf-8"
@@ -84,10 +90,7 @@ class SwitchPreferencesPolicyTests(unittest.TestCase):
         )
 
     def test_switches_update_dirty_without_writing_flash(self) -> None:
-        system_task = TASK_SOURCE[
-            TASK_SOURCE.index("void app_system_worker_task(void *context)") :
-            TASK_SOURCE.index("static bool console_writef(")
-        ]
+        system_task = worker_function(TASK_SOURCE, "void app_system_worker_task(void *context)")
         self.assertIn("update_switch_preferences_dirty(", system_task)
         self.assertIn("snapshot->volume_level != baseline->volume_level", TASK_SOURCE)
         self.assertIn(
@@ -101,10 +104,7 @@ class SwitchPreferencesPolicyTests(unittest.TestCase):
         self.assertNotIn("switch_preferences_save(", system_task)
 
     def test_shutdown_waits_for_audio_then_saves_final_snapshot(self) -> None:
-        console_task = TASK_SOURCE[
-            TASK_SOURCE.index("void app_console_worker_task(void *context)") :
-            TASK_SOURCE.index("void app_workers_run_fatal_fallback(")
-        ]
+        console_task = worker_function(TASK_SOURCE, "void app_console_worker_task(void *context)")
         quiesced = console_task.index("APP_EVENT_AUDIO_QUIESCED")
         copy = console_task.index("app_resources_copy_system(&final_system)")
         save = console_task.index("switch_preferences_save(&preferences)")
@@ -114,10 +114,7 @@ class SwitchPreferencesPolicyTests(unittest.TestCase):
         self.assertLess(save, ack)
         self.assertIn("final_system.switch_preferences_dirty", console_task)
 
-        shutdown = TASK_SOURCE[
-            TASK_SOURCE.index("static void request_power_off(") :
-            TASK_SOURCE.index("void app_system_worker_task(")
-        ]
+        shutdown = worker_function(TASK_SOURCE, "void request_power_off(")
         self.assertLess(
             shutdown.index("app_resources_publish_system(snapshot)"),
             shutdown.index("APP_EVENT_STOP_REQUEST"),

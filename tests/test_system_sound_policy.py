@@ -5,7 +5,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TASK_SOURCE = "\n".join(
     (ROOT / path).read_text(encoding="utf-8")
-    for path in ("SRC/app/app_workers.c", "SRC/domain/system_policy.c")
+    for path in (
+        "SRC/app/app_workers.c",
+        "SRC/app/system_worker.c",
+        "SRC/app/audio_worker.c",
+    )
 )
 POLICY_SOURCE = (ROOT / "SRC/domain/system_policy.c").read_text(
     encoding="utf-8"
@@ -44,7 +48,7 @@ class SystemSoundPolicyTests(unittest.TestCase):
     def test_sink_status_sounds_use_one_long_or_two_short_tones(self) -> None:
         request = TASK_SOURCE[
             TASK_SOURCE.index("static void request_sink_status_sound(") :
-            TASK_SOURCE.index("static void apply_audio_overrides(")
+            TASK_SOURCE.index("static void toggle_sink_override(")
         ]
         playback = TASK_SOURCE[
             TASK_SOURCE.index("static void play_latest_button_notification(") :
@@ -86,7 +90,7 @@ class SystemSoundPolicyTests(unittest.TestCase):
 
     def test_selected_volume_prefers_runtime_override(self) -> None:
         function = TASK_SOURCE[
-            TASK_SOURCE.index("static audio_volume_level_t selected_volume_level(") :
+            TASK_SOURCE.index("audio_volume_level_t selected_volume_level(") :
             TASK_SOURCE.index("static void request_button_sound(")
         ]
         override = function.index("system->volume_override_active")
@@ -112,11 +116,11 @@ class SystemSoundPolicyTests(unittest.TestCase):
     def test_mute_queues_notifications_and_disables_vario_audio(self) -> None:
         requests = TASK_SOURCE[
             TASK_SOURCE.index("static void request_button_sound(") :
-            TASK_SOURCE.index("static void apply_audio_overrides(")
+            TASK_SOURCE.index("static void toggle_sink_override(")
         ]
         overrides = TASK_SOURCE[
             TASK_SOURCE.index("static void apply_audio_overrides(") :
-            TASK_SOURCE.index("static void toggle_sink_override(")
+            TASK_SOURCE.index("static bool system_sound_abort_requested(")
         ]
         self.assertNotIn("AUDIO_VOLUME_MUTE", requests)
         self.assertEqual(requests.count("xQueueOverwrite(queue, &request)"), 2)
@@ -188,7 +192,6 @@ class SystemSoundPolicyTests(unittest.TestCase):
     def test_audio_task_prioritizes_system_and_button_sounds(self) -> None:
         audio_task = TASK_SOURCE[
             TASK_SOURCE.index("void app_audio_worker_task(void *context)") :
-            TASK_SOURCE.index("static uint32_t shutdown_remaining_ms")
         ]
         stop = audio_task.index("if (app_stop_requested())")
         fatal = audio_task.index("if (app_fatal_state())")
@@ -206,7 +209,6 @@ class SystemSoundPolicyTests(unittest.TestCase):
     def test_playback_uses_the_shared_system_sound_volume_mapping(self) -> None:
         playback = TASK_SOURCE[
             TASK_SOURCE.index("static system_sound_result_t play_system_sound(") :
-            TASK_SOURCE.index("static uint32_t shutdown_remaining_ms(")
         ]
         self.assertIn("system_sound_amplifier_mode(volume_level)", playback)
         self.assertIn("0U, false, volume_level, &output_error);", playback)
