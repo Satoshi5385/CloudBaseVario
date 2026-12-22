@@ -785,6 +785,8 @@ typedef struct {
 | `platform` | `config_storage` | wear levelling対応FAT、atomic保存、backup復旧 |
 | `platform` | `imu_calibration_storage` | `mc_data.json`の厳格検証、backup復旧、atomic保存 |
 | `platform` | `app_power` | 電池動作中の20/80 MHz DFS、USB給電中の80 MHz CPU lock、実サンプル処理限定のセンサーCPU lock、通常時Light-sleep禁止、安全停止時の解放、PM診断 |
+| `domain` | `motion_policy` / `gps_freshness` | GPSデータの鮮度、飛行状態と自動電源OFFタイマーの連携 |
+| `domain` | `audio_controls` | 音量・沈下音の設定とスイッチ操作の優先順位、通知音のアンプモード |
 | `domain` | `app_config` | 既定値、値域検証、実行時設定 |
 | `app` | `main` / `startup` | 薄いESP-IDF入口と段階化した起動コーディネート |
 | `app` | `app_tasks` | task生成、core・priority・stack・ACK、起動状態管理 |

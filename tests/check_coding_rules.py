@@ -25,7 +25,7 @@ CONDITIONAL_ASSIGNMENT_PATTERN = re.compile(
 )
 INCLUDE_PATTERN = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
 PUBLIC_FUNCTION_PATTERN = re.compile(
-    r"^[ \t]*(?!typedef\b)(?:[A-Za-z_]\w*[ \t*]+)+"
+    r"^[ \t]*(?!return\b|typedef\b)(?:[A-Za-z_]\w*[ \t*]+)+"
     r"[A-Za-z_]\w*\s*\([^;{}]*\)\s*;",
     re.MULTILINE,
 )

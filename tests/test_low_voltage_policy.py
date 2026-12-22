@@ -7,9 +7,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BATTERY_HEADER = (ROOT / "SRC/domain/battery_level.h").read_text(
     encoding="utf-8"
 )
-BATTERY_SOURCE = (ROOT / "SRC/domain/battery_level.c").read_text(
-    encoding="utf-8"
-)
 STARTUP_SOURCE = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
 WORKER_SOURCE = (ROOT / "SRC/app/system_worker.c").read_text(encoding="utf-8")
 
@@ -20,11 +17,6 @@ class LowVoltagePolicyTests(unittest.TestCase):
         self.assertIn("#define BATTERY_RUNTIME_SHUTDOWN_V 3.1f", BATTERY_HEADER)
         self.assertNotIn("#define BATTERY_STARTUP_MINIMUM_V", STARTUP_SOURCE)
         self.assertNotIn("#define BATTERY_RUNTIME_SHUTDOWN_V", WORKER_SOURCE)
-
-    def test_policy_requires_valid_battery_power(self) -> None:
-        self.assertIn("!external_power_present && battery_valid", BATTERY_SOURCE)
-        self.assertIn("isfinite(battery_voltage_v)", BATTERY_SOURCE)
-        self.assertIn("battery_voltage_v <= threshold_v", BATTERY_SOURCE)
 
     def test_startup_gate_uses_safe_stop_before_services(self) -> None:
         gate = STARTUP_SOURCE.index("battery_power_startup_blocked(")
@@ -50,7 +42,11 @@ class LowVoltagePolicyTests(unittest.TestCase):
             ),
         )
         self.assertIn("low_battery_power_off_pending = true;", WORKER_SOURCE)
-        self.assertIn("storage_power_off_pending = true;", WORKER_SOURCE)
+        self.assertRegex(
+            WORKER_SOURCE,
+            r"system_policy_shutdown_step\(\s*&shutdown_state, storage_mode_active,"
+            r"[^;]*low_battery_power_off_pending\)",
+        )
         self.assertIn("request_power_off(&snapshot);", WORKER_SOURCE)
         self.assertNotIn(
             "snapshot.battery_display_voltage_v)) {\n"

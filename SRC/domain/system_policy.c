@@ -277,3 +277,19 @@ bool system_policy_can_start_shutdown_sound(bool workers_quiesced,
                                             uint32_t sound_duration_ms) {
     return workers_quiesced && remaining_ms > sound_duration_ms;
 }
+
+system_shutdown_action_t system_policy_shutdown_step(system_shutdown_state_t *state,
+                                                    bool storage_active, bool requested) {
+    if (state == NULL || (!requested && !state->pending)) {
+        return SYSTEM_SHUTDOWN_IDLE;
+    }
+    if (!storage_active) {
+        state->pending = false;
+        return SYSTEM_SHUTDOWN_START;
+    }
+    if (state->pending) {
+        return SYSTEM_SHUTDOWN_WAIT;
+    }
+    state->pending = true;
+    return SYSTEM_SHUTDOWN_DEFER;
+}

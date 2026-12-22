@@ -63,7 +63,7 @@ class GpsPolicyTests(unittest.TestCase):
         ):
             self.assertIn(token, GPS_PLATFORM)
         self.assertIn("GPS_RETRY_INTERVAL_MS UINT32_C(5000)", GPS_WORKER)
-        self.assertIn("GPS_MIN_STALE_TIMEOUT_MS UINT32_C(3000)", GPS_WORKER)
+        self.assertIn("gps_stale_timeout_us(active_interval_ms)", GPS_WORKER)
         self.assertIn("gps_pmtk_ack_parse(line, &ack)", GPS_PLATFORM)
         self.assertIn("is_restart_notice(line)", GPS_PLATFORM)
         self.assertIn('strncmp(line, "$PMTK010,003*", 13U)', GPS_PLATFORM)

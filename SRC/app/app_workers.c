@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "app/app_resources.h"
+#include "domain/audio_controls.h"
 #include "domain/system_policy.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -146,39 +147,14 @@ void set_lifecycle_leds(uint32_t elapsed_ms, uint32_t sw1_hold_ms,
         output.green_brightness_percent, output.yellow_on);
 }
 
-static audio_volume_level_t config_volume_level(
-    const app_config_t *config) {
-    if (config == NULL || !config->audio_enabled) {
-        return AUDIO_VOLUME_MUTE;
-    }
-    switch (config->audio_amp_mode) {
-    case 2U:
-        return AUDIO_VOLUME_MEDIUM;
-    case 3U:
-        return AUDIO_VOLUME_LARGE;
-    case 1U:
-    default:
-        return AUDIO_VOLUME_SMALL;
-    }
-}
-
-audio_volume_level_t selected_volume_level(
-    const system_snapshot_t *system) {
+audio_volume_level_t selected_volume_level(const system_snapshot_t *system) {
     app_config_t config = {0};
 
     if (system != NULL && system->volume_override_active) {
-        switch (system->volume_level) {
-        case AUDIO_VOLUME_SMALL:
-        case AUDIO_VOLUME_MEDIUM:
-        case AUDIO_VOLUME_LARGE:
-        case AUDIO_VOLUME_MUTE:
-            return system->volume_level;
-        default:
-            return AUDIO_VOLUME_MUTE;
-        }
+        return audio_controls_volume(system, NULL);
     }
     if (!app_resources_copy_config(&config)) {
         app_config_set_defaults(&config);
     }
-    return config_volume_level(&config);
+    return audio_controls_volume(system, &config);
 }

@@ -5,6 +5,7 @@
 
 #include "app/app_resources.h"
 #include "app/audio_sim_service.h"
+#include "domain/audio_controls.h"
 #include "domain/vario_audio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -53,25 +54,6 @@ static const system_sound_step_t volume_muted_sound_steps[] = {
     {SYSTEM_SOUND_LOW_HZ, BUTTON_SOUND_MS},
 };
 
-static void apply_audio_overrides(app_config_t *config,
-                                  const system_snapshot_t *system) {
-    if (config == NULL || system == NULL) {
-        return;
-    }
-    if (system->volume_override_active) {
-        if (system->volume_level == AUDIO_VOLUME_MUTE) {
-            config->audio_enabled = false;
-        } else {
-            config->audio_enabled = true;
-            config->audio_amp_mode =
-                (uint32_t) system->volume_level + UINT32_C(1);
-        }
-    }
-    if (system->sink_override_active) {
-        config->sink_enabled = system->sink_enabled_override;
-    }
-}
-
 static bool system_sound_abort_requested(EventBits_t abort_mask) {
     EventGroupHandle_t event_group = app_resources_event_group();
     EventBits_t bits = 0U;
@@ -109,24 +91,11 @@ static bool system_sound_delay(uint32_t duration_ms,
     return true;
 }
 
-static uint32_t system_sound_amplifier_mode(audio_volume_level_t volume_level) {
-    switch (volume_level) {
-    case AUDIO_VOLUME_MUTE:
-        return (uint32_t) AUDIO_VOLUME_SMALL + UINT32_C(1);
-    case AUDIO_VOLUME_SMALL:
-    case AUDIO_VOLUME_MEDIUM:
-    case AUDIO_VOLUME_LARGE:
-        return (uint32_t) volume_level + UINT32_C(1);
-    default:
-        return 0U;
-    }
-}
-
 static system_sound_result_t play_system_sound(
     const system_sound_step_t *steps, size_t step_count,
     EventBits_t abort_mask, bool watchdog_registered,
     audio_volume_level_t volume_level, esp_err_t *output_error) {
-    uint32_t amplifier_mode = system_sound_amplifier_mode(volume_level);
+    uint32_t amplifier_mode = audio_controls_notification_mode(volume_level);
     system_sound_result_t result = SYSTEM_SOUND_COMPLETE;
 
     audio_output_shutdown();
@@ -418,7 +387,7 @@ void app_audio_worker_task(void *context) {
             config_revision_valid = true;
         }
         if (app_resources_copy_system(&system)) {
-            apply_audio_overrides(&config, &system);
+            audio_controls_apply(&config, &system);
         }
         vario_audio_step(
             &audio_state, &config, &result, esp_timer_get_time(),

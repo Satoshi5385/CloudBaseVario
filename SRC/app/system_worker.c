@@ -1,16 +1,15 @@
 #include "app/worker_internal.h"
 
 #include <inttypes.h>
-#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 #include "app/app_resources.h"
 #include "app/audio_sim_service.h"
 #include "app/switch_check_service.h"
-#include "domain/auto_power_off.h"
+#include "domain/audio_controls.h"
 #include "domain/battery_level.h"
+#include "domain/motion_policy.h"
 #include "domain/system_policy.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -24,13 +23,10 @@
 static const char *TAG = "app_tasks";
 
 static app_config_profiles_t system_profile_snapshot;
-static auto_power_off_state_t system_auto_power_off_state;
-static app_config_t system_auto_power_off_config;
-static vario_result_t system_auto_power_off_vario;
-static gps_snapshot_t system_flight_state_gps;
-static flight_state_detector_t system_flight_state_detector;
-static uint32_t system_auto_power_off_config_revision = 0U;
-static bool system_auto_power_off_config_revision_valid = false;
+static motion_policy_t motion_policy;
+static app_config_t motion_config;
+static vario_result_t motion_vario;
+static gps_snapshot_t motion_gps;
 static switch_preferences_t initial_switch_preferences = {
     .volume_level = AUDIO_VOLUME_SMALL,
     .sink_enabled = true,
@@ -48,21 +44,6 @@ void app_workers_set_switch_preferences(
         preferences->parameter_number >= APP_CONFIG_PROFILE_MIN_NUMBER &&
         preferences->parameter_number <= APP_CONFIG_PROFILE_MAX_NUMBER) {
         initial_switch_preferences = *preferences;
-    }
-}
-
-static audio_volume_level_t next_volume_level(
-    audio_volume_level_t current) {
-    switch (current) {
-    case AUDIO_VOLUME_SMALL:
-        return AUDIO_VOLUME_MEDIUM;
-    case AUDIO_VOLUME_MEDIUM:
-        return AUDIO_VOLUME_LARGE;
-    case AUDIO_VOLUME_LARGE:
-        return AUDIO_VOLUME_MUTE;
-    case AUDIO_VOLUME_MUTE:
-    default:
-        return AUDIO_VOLUME_SMALL;
     }
 }
 
@@ -108,21 +89,6 @@ static void request_sink_status_sound(audio_volume_level_t volume_level,
     (void) xQueueOverwrite(queue, &request);
 }
 
-static void toggle_sink_override(system_snapshot_t *snapshot,
-                                 bool configured_sink_enabled) {
-    bool current;
-
-    if (snapshot == NULL) {
-        return;
-    }
-    current = snapshot->sink_enabled_override;
-    if (!snapshot->sink_override_active) {
-        current = configured_sink_enabled;
-    }
-    snapshot->sink_enabled_override = !current;
-    snapshot->sink_override_active = true;
-}
-
 static void update_switch_preferences_dirty(
     system_snapshot_t *snapshot,
     const switch_preferences_t *baseline, bool force_dirty) {
@@ -149,25 +115,6 @@ static bool select_next_parameter_set(system_snapshot_t *snapshot) {
     return true;
 }
 
-static bool system_gps_speed_available(const gps_snapshot_t *gps,
-                                       const app_config_t *config,
-                                       int64_t now_us) {
-    int64_t stale_timeout_us = 0;
-
-    if (gps == NULL || config == NULL || !gps->installed ||
-        !gps->communicating || !gps->fix_valid || !gps->speed_valid ||
-        !isfinite(gps->speed_kmh) || gps->speed_kmh < 0.0 ||
-        gps->last_receive_us <= 0 || now_us < gps->last_receive_us) {
-        return false;
-    }
-    stale_timeout_us =
-        (int64_t) config->gps_send_interval_ms * INT64_C(3000);
-    if (stale_timeout_us < INT64_C(3000000)) {
-        stale_timeout_us = INT64_C(3000000);
-    }
-    return now_us - gps->last_receive_us <= stale_timeout_us;
-}
-
 void app_system_worker_task(void *context) {
     EventGroupHandle_t event_group = app_resources_event_group();
     system_policy_state_t switch_policy = {0};
@@ -180,7 +127,7 @@ void app_system_worker_task(void *context) {
     bool force_preferences_save = initial_switch_preferences_dirty;
     uint32_t battery_elapsed_ms = BATTERY_SAMPLE_PERIOD_MS;
     uint32_t led_elapsed_ms = 0U;
-    bool storage_power_off_pending = false;
+    system_shutdown_state_t shutdown_state = {0};
     bool low_battery_power_off_pending = false;
     bool watchdog_registered = false;
 
@@ -188,8 +135,7 @@ void app_system_worker_task(void *context) {
     ESP_LOGI(TAG, "system_task started on core %d", xPortGetCoreID());
     watchdog_registered = register_critical_watchdog(
         WATCHDOG_ACTOR_SYSTEM, "system_task");
-    auto_power_off_reset(&system_auto_power_off_state);
-    flight_state_reset(&system_flight_state_detector);
+    motion_policy_reset(&motion_policy);
 
     switch_input.sw1_pressed = board_is_sw1_pressed();
     switch_input.sw2_pressed = system_io_sw2_pressed();
@@ -217,13 +163,11 @@ void app_system_worker_task(void *context) {
         bool storage_mode_active =
             (event_bits & APP_EVENT_STORAGE_MODE_REQUEST) != 0U;
         bool auto_power_off_issued = false;
-        bool auto_power_off_config_valid = false;
-        bool vario_copied = false;
-        bool gps_copied = false;
-        uint32_t auto_power_off_minutes = 0U;
-        uint32_t auto_power_off_config_revision = 0U;
-        flight_state_input_t motion_input = {0};
-        flight_state_output_t motion_output = {0};
+        const app_config_t *config = NULL;
+        const vario_result_t *vario = NULL;
+        const gps_snapshot_t *gps = NULL;
+        uint32_t revision = 0U;
+        system_shutdown_action_t shutdown_action;
 
         if ((event_bits & APP_EVENT_FATAL_STATE) != 0U) {
             watchdog_service_mark_stage(WATCHDOG_STAGE_FATAL);
@@ -245,83 +189,17 @@ void app_system_worker_task(void *context) {
         snapshot.sw3_hold_ms = switch_actions.sw3_hold_ms;
         snapshot.external_power_present = system_io_external_power_present();
 
-        auto_power_off_config_valid = app_resources_copy_config_with_revision(
-            &system_auto_power_off_config,
-            &auto_power_off_config_revision);
-        if (auto_power_off_config_valid) {
-            if (system_auto_power_off_config_revision_valid &&
-                auto_power_off_config_revision !=
-                    system_auto_power_off_config_revision) {
-                auto_power_off_reset(&system_auto_power_off_state);
-                flight_state_reset(&system_flight_state_detector);
-            }
-            system_auto_power_off_config_revision =
-                auto_power_off_config_revision;
-            system_auto_power_off_config_revision_valid = true;
-            auto_power_off_minutes =
-                system_auto_power_off_config.auto_power_off_minutes;
-        } else {
-            system_auto_power_off_config_revision_valid = false;
+        if (app_resources_copy_config_with_revision(&motion_config, &revision)) {
+            config = &motion_config;
         }
-        vario_copied =
-            app_resources_copy_vario(&system_auto_power_off_vario);
-        gps_copied = app_resources_copy_gps(&system_flight_state_gps);
-        if (!gps_copied) {
-            memset(&system_flight_state_gps, 0,
-                   sizeof(system_flight_state_gps));
+        if (app_resources_copy_vario(&motion_vario)) {
+            vario = &motion_vario;
         }
-        if (!auto_power_off_config_valid) {
-            auto_power_off_reset(&system_auto_power_off_state);
-            flight_state_reset(&system_flight_state_detector);
-        } else {
-            motion_input.now_us = snapshot.timestamp_us;
-            motion_input.gps_speed_threshold_kmh =
-                system_auto_power_off_config
-                    .flight_gps_speed_threshold_kmh;
-            motion_input.stationary_confirm_seconds =
-                system_auto_power_off_config.stationary_confirm_seconds;
-            motion_input.vario_available =
-                vario_copied && system_auto_power_off_vario.estimate_valid;
-            motion_input.vario_timestamp_us =
-                system_auto_power_off_vario.timestamp_us;
-            motion_input.altitude_m =
-                system_auto_power_off_vario.altitude_m;
-            motion_input.gps_available = gps_copied &&
-                system_gps_speed_available(
-                    &system_flight_state_gps,
-                    &system_auto_power_off_config,
-                    snapshot.timestamp_us);
-            motion_input.gps_sequence = system_flight_state_gps.sequence;
-            motion_input.gps_speed_kmh =
-                (float) system_flight_state_gps.speed_kmh;
-            flight_state_update(&system_flight_state_detector,
-                                &motion_input, &motion_output);
-            auto_power_off_issued = auto_power_off_update(
-                &system_auto_power_off_state, auto_power_off_minutes,
-                snapshot.external_power_present || storage_mode_active,
-                motion_output.state == FLIGHT_STATE_STATIONARY,
-                motion_output.stationary_since_us,
-                snapshot.timestamp_us);
+        if (app_resources_copy_gps(&motion_gps)) {
+            gps = &motion_gps;
         }
-        snapshot.motion_state = motion_output.state;
-        snapshot.motion_evidence = motion_output.evidence;
-        snapshot.motion_state_elapsed_s =
-            motion_output.state_elapsed_seconds;
-        snapshot.stationary_elapsed_s =
-            motion_output.stationary_candidate_elapsed_seconds;
-        snapshot.motion_gps_high_speed_elapsed_s =
-            motion_output.gps_high_speed_elapsed_seconds;
-        snapshot.motion_gps_high_speed_updates =
-            motion_output.gps_high_speed_updates;
-        snapshot.motion_gps_high_speed_pending =
-            motion_output.gps_high_speed_pending;
-        snapshot.auto_power_off_elapsed_s =
-            auto_power_off_elapsed_seconds(
-                &system_auto_power_off_state, snapshot.timestamp_us);
-        snapshot.motion_altitude_range_m =
-            motion_output.altitude_range_m;
-        snapshot.motion_vario_used = motion_output.vario_used;
-        snapshot.motion_gps_used = motion_output.gps_used;
+        auto_power_off_issued = motion_policy_update(
+            &motion_policy, &snapshot, config, revision, vario, gps, storage_mode_active);
 
         if (switch_actions.advance_volume || switch_actions.toggle_sink ||
             switch_actions.select_next_profile || switch_actions.request_calibration_skip ||
@@ -332,7 +210,7 @@ void app_system_worker_task(void *context) {
             audio_notification_kind_t kind = AUDIO_NOTIFICATION_BUTTON;
 
             snapshot.volume_level =
-                next_volume_level(snapshot.volume_level);
+                audio_controls_next_volume(snapshot.volume_level);
             snapshot.volume_override_active = true;
             update_switch_preferences_dirty(
                 &snapshot, &persisted_preferences,
@@ -348,7 +226,7 @@ void app_system_worker_task(void *context) {
             if (!app_resources_copy_config(&sink_config)) {
                 app_config_set_defaults(&sink_config);
             }
-            toggle_sink_override(&snapshot, sink_config.sink_enabled);
+            audio_controls_toggle_sink(&snapshot, sink_config.sink_enabled);
             update_switch_preferences_dirty(
                 &snapshot, &persisted_preferences,
                 force_preferences_save);
@@ -411,10 +289,13 @@ void app_system_worker_task(void *context) {
             led_elapsed_ms += SYSTEM_SAMPLE_PERIOD_MS;
         }
 
+        shutdown_action = system_policy_shutdown_step(
+            &shutdown_state, storage_mode_active,
+            switch_actions.request_power_off || auto_power_off_issued ||
+                low_battery_power_off_pending);
         app_switch_check_step(
             &snapshot, &switch_policy, &switch_input,
-            switch_actions.request_power_off || auto_power_off_issued ||
-                low_battery_power_off_pending || storage_power_off_pending ||
+            shutdown_action != SYSTEM_SHUTDOWN_IDLE ||
                 (event_bits & (APP_EVENT_STOP_REQUEST | APP_EVENT_FATAL_STATE)) != 0U);
         (void) app_resources_publish_system(&snapshot);
 
@@ -422,23 +303,12 @@ void app_system_worker_task(void *context) {
             ESP_LOGI(TAG,
                      "automatic power-off requested after %" PRIu32
                      " stationary minutes (motion_state=%s)",
-                     auto_power_off_minutes,
+                     motion_config.auto_power_off_minutes,
                      flight_state_name(snapshot.motion_state));
         }
-        if (storage_mode_active &&
-            (switch_actions.request_power_off || auto_power_off_issued ||
-             low_battery_power_off_pending)) {
-            if (!storage_power_off_pending) {
-                ESP_LOGI(TAG,
-                         "power-off request deferred until MSC writes complete");
-            }
-            storage_power_off_pending = true;
-        } else if (!storage_mode_active &&
-                   (storage_power_off_pending ||
-                    switch_actions.request_power_off ||
-                    auto_power_off_issued ||
-                    low_battery_power_off_pending)) {
-            storage_power_off_pending = false;
+        if (shutdown_action == SYSTEM_SHUTDOWN_DEFER) {
+            ESP_LOGI(TAG, "power-off request deferred until MSC writes complete");
+        } else if (shutdown_action == SYSTEM_SHUTDOWN_START) {
             request_power_off(&snapshot);
         }
 

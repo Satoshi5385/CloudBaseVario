@@ -57,6 +57,11 @@ run_host_c_tests() (
 
     compile_and_run test_app_config \
         -I SRC tests/test_app_config.c SRC/domain/app_config.c -lm
+    compile_and_run test_audio_controls \
+        -I SRC tests/test_audio_controls.c SRC/domain/audio_controls.c
+    compile_and_run test_motion_policy \
+        -I SRC tests/test_motion_policy.c SRC/domain/motion_policy.c \
+        SRC/domain/flight_state.c SRC/domain/auto_power_off.c -lm
     compile_and_run test_auto_power_off \
         -I SRC tests/test_auto_power_off.c SRC/domain/auto_power_off.c -lm
     compile_and_run test_gps_nmea \

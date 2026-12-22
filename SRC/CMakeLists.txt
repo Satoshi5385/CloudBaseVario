@@ -16,6 +16,8 @@ idf_component_register(
         "app/ble_tx_worker.c"
         "app/gps_worker.c"
         "domain/app_config.c"
+        "domain/audio_controls.c"
+        "domain/motion_policy.c"
         "domain/battery_level.c"
         "domain/ble_nus_tx.c"
         "domain/board_info.c"
