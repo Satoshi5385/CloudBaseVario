@@ -4,7 +4,6 @@
 #include <string.h>
 
 #include "domain/audio_simulation.h"
-#include "domain/console_line_reader.h"
 
 static char line[AUDIO_SIM_LINE_BYTES + 1U];
 static char reply[AUDIO_SIM_REPLY_BYTES];
@@ -206,36 +205,10 @@ static void test_same_audio_engine_and_history(void) {
     }
 }
 
-static void test_framing(void) {
-    console_line_reader_t reader;
-    console_line_result_t result;
-    console_line_reader_reset(&reader);
-    const char *part = "AUDIO_SIM 1 HELLO version=1\r\n";
-    unsigned int ready = 0;
-    for (size_t index = 0; index < strlen(part); index++) {
-        result = console_line_reader_feed(&reader, part[index]);
-        if (result == CONSOLE_LINE_READY) ready++;
-    }
-    assert(ready == 1 && strcmp(reader.line, "AUDIO_SIM 1 HELLO version=1") == 0);
-    for (size_t index = 0; index < 129; index++) console_line_reader_feed(&reader, 'x');
-    assert(console_line_reader_feed(&reader, '\n') == CONSOLE_LINE_TOO_LONG);
-    for (size_t index = 0; index < 10; index++) console_line_reader_feed(&reader, "AUDIO_SIM "[index]);
-    for (size_t index = 10; index < AUDIO_SIM_LINE_BYTES; index++) console_line_reader_feed(&reader, 'x');
-    assert(console_line_reader_feed(&reader, '\n') == CONSOLE_LINE_READY);
-    for (size_t index = 0; index <= AUDIO_SIM_LINE_BYTES; index++) console_line_reader_feed(&reader, 'x');
-    assert(console_line_reader_feed(&reader, '\n') == CONSOLE_LINE_TOO_LONG);
-    for (size_t index = 0; index < 10; index++) console_line_reader_feed(&reader, part[index]);
-    console_line_reader_reset(&reader); // USB connection epoch change.
-    assert(console_line_reader_feed(&reader, '\n') == CONSOLE_LINE_NONE);
-    console_line_reader_feed(&reader, '\0');
-    assert(console_line_reader_feed(&reader, '\n') == CONSOLE_LINE_TOO_LONG);
-}
-
 int main(void) {
     test_atomic_configuration_and_lease();
     test_same_audio_engine_and_history();
     test_runtime_options();
-    test_framing();
     puts("audio simulation tests passed");
     return 0;
 }

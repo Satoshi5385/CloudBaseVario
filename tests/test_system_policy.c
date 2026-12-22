@@ -56,7 +56,6 @@ static void test_startup_press_is_not_power_off(void) {
 static void test_sw1_short_and_one_second_hold(void) {
     system_policy_state_t state = {0};
     system_policy_actions_t actions = {0};
-    bool power_off_seen = false;
 
     init_released(&state);
     actions = settle(&state, true, false, false, false);
@@ -64,19 +63,34 @@ static void test_sw1_short_and_one_second_hold(void) {
     actions = settle(&state, false, false, false, false);
     assert(actions.advance_volume);
 
-    (void) settle(&state, true, false, false, false);
-    for (uint32_t index = 0U; index < 250U; index++) {
+    // After 30 ms of debounce, the first stable sample counts as 10 ms.
+    for (uint32_t elapsed_ms = 0U; elapsed_ms < 30U; elapsed_ms += 10U) {
         actions = sample(&state, true, false, false, false);
-        if (actions.request_power_off) {
-            power_off_seen = true;
-            assert(actions.sw1_hold_ms ==
-                   SYSTEM_POLICY_POWER_OFF_HOLD_MS);
-            break;
-        }
+        assert(!actions.sw1_pressed && !actions.request_power_off);
     }
-    assert(power_off_seen);
+    for (uint32_t hold_ms = 10U; hold_ms <= 1000U; hold_ms += 10U) {
+        actions = sample(&state, true, false, false, false);
+        assert(actions.sw1_hold_ms == hold_ms);
+        assert(actions.request_power_off == (hold_ms == 1000U));
+        assert(!actions.advance_volume);
+    }
     actions = settle(&state, false, false, false, false);
-    assert(!actions.advance_volume);
+    assert(!actions.request_power_off && !actions.advance_volume);
+    (void) settle(&state, true, false, false, false);
+    assert(settle(&state, false, false, false, false).advance_volume);
+}
+
+static void test_sw1_bounce_does_not_trigger_short_press(void) {
+    system_policy_state_t state = {0};
+
+    init_released(&state);
+    for (uint32_t i = 0U; i < 120U; i++) {
+        // Repeated 20 ms pulses with a 10 ms gap never settle.
+        system_policy_actions_t actions = sample(
+            &state, i % 3U != 2U, false, false, false);
+        assert(!actions.sw1_pressed);
+        assert(!actions.advance_volume && !actions.request_power_off);
+    }
 }
 
 static void test_sw2_and_sw3_actions(void) {
@@ -219,6 +233,7 @@ static void test_shutdown_deadline_policy(void) {
 int main(void) {
     test_startup_press_is_not_power_off();
     test_sw1_short_and_one_second_hold();
+    test_sw1_bounce_does_not_trigger_short_press();
     test_sw2_and_sw3_actions();
     test_calibration_short_press_and_skip();
     test_led_priority_table();
