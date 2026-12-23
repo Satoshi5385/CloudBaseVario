@@ -17,7 +17,7 @@ from tools.vario_sound_simulator.vario_sound_model import (
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SETTING = ROOT / "DOC" / "default_setting.json"
-APP_WORKERS = (ROOT / "SRC" / "app" / "app_workers.c").read_text(
+APP_WORKERS = (ROOT / "SRC" / "app" / "audio_worker.c").read_text(
     encoding="utf-8"
 )
 

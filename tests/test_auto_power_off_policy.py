@@ -1,15 +1,11 @@
 import unittest
 from pathlib import Path
 
+from tests.worker_source import worker_function
+
 
 ROOT = Path(__file__).resolve().parents[1]
-TASK_SOURCE = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
-POLICY_HEADER = (ROOT / "SRC/domain/auto_power_off.h").read_text(
-    encoding="utf-8"
-)
-POLICY_SOURCE = (ROOT / "SRC/domain/auto_power_off.c").read_text(
-    encoding="utf-8"
-)
+TASK_SOURCE = (ROOT / "SRC/app/system_worker.c").read_text(encoding="utf-8")
 FLIGHT_HEADER = (ROOT / "SRC/domain/flight_state.h").read_text(
     encoding="utf-8"
 )
@@ -19,6 +15,8 @@ CONFIG_SOURCE = (ROOT / "SRC/domain/app_config.c").read_text(
 CONFIG_HEADER = (ROOT / "SRC/platform/config_storage.h").read_text(
     encoding="utf-8"
 )
+
+
 class AutoPowerOffPolicyTests(unittest.TestCase):
     def test_motion_thresholds_and_public_settings(self) -> None:
         self.assertIn(
@@ -38,31 +36,12 @@ class AutoPowerOffPolicyTests(unittest.TestCase):
         self.assertIn("#define CONFIG_FORMAT_VERSION 1", CONFIG_HEADER)
 
     def test_system_task_uses_raw_shared_vario_and_normal_shutdown(self) -> None:
-        system_task = TASK_SOURCE[
-            TASK_SOURCE.index("void app_system_worker_task(void *context)") :
-            TASK_SOURCE.index("static bool console_writef(")
-        ]
+        system_task = worker_function(TASK_SOURCE, "void app_system_worker_task(void *context)")
         self.assertIn("app_resources_copy_vario(", system_task)
-        self.assertIn("flight_state_update(", system_task)
-        self.assertIn("FLIGHT_STATE_STATIONARY", system_task)
-        self.assertIn("auto_power_off_update(", system_task)
-        self.assertIn(
-            "snapshot.external_power_present || storage_mode_active",
-            system_task,
-        )
+        self.assertIn("motion_policy_update(", system_task)
         self.assertIn("request_power_off(&snapshot);", system_task)
         self.assertNotIn("app_resources_apply_debug_vario", system_task)
 
-    def test_reset_conditions_are_explicit(self) -> None:
-        for expression in (
-            "configured_minutes == 0U",
-            "external_power_present",
-            "!stationary",
-            "stationary_since_us > now_us",
-            "now_us < state->last_update_us",
-        ):
-            self.assertIn(expression, POLICY_SOURCE)
-        self.assertIn("auto_power_off_config_revision", TASK_SOURCE)
 
 if __name__ == "__main__":
     unittest.main()

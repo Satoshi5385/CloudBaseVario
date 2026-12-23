@@ -27,6 +27,7 @@ flasher_args.json
 *.elf
 *.map
 *.o
+*.obj
 *.a
 *.out
 *.exe

@@ -785,10 +785,17 @@ typedef struct {
 | `platform` | `config_storage` | wear levelling対応FAT、atomic保存、backup復旧 |
 | `platform` | `imu_calibration_storage` | `mc_data.json`の厳格検証、backup復旧、atomic保存 |
 | `platform` | `app_power` | 電池動作中の20/80 MHz DFS、USB給電中の80 MHz CPU lock、実サンプル処理限定のセンサーCPU lock、通常時Light-sleep禁止、安全停止時の解放、PM診断 |
+| `domain` | `motion_policy` / `gps_freshness` | GPSデータの鮮度、飛行状態と自動電源OFFタイマーの連携 |
+| `domain` | `audio_controls` | 音量・沈下音の設定とスイッチ操作の優先順位、通知音のアンプモード |
 | `domain` | `app_config` | 既定値、値域検証、実行時設定 |
 | `app` | `main` / `startup` | 薄いESP-IDF入口と段階化した起動コーディネート |
 | `app` | `app_tasks` | task生成、core・priority・stack・ACK、起動状態管理 |
-| `app` | `app_workers` | sensor、audio、system、console workerの実行処理 |
+| `app` | `app_workers` | 共通の停止・監視・診断処理とタスクの公開API |
+| `app` | `sensor_worker` | センサー取得、校正、推定結果と診断の公開 |
+| `app` | `audio_worker` | バリオ音・通知音・起動音・停止音の制御 |
+| `app` | `system_worker` | スイッチ、電池、飛行状態と停止要求の調停 |
+| `app` | `safe_stop_service` | 停止シーケンス、安全停止、致命的障害時の待機 |
+| `app` | `console_worker` / `console_diagnostics` | USB CDCコマンド、モニター送信、診断表示 |
 | `app` | `ble_tx_worker` | BLE送信workerと停止ACK |
 | `app` | `app_events` / `app_resources` | Event Group定義と共有resource |
 | `app` | `diagnostics` | エラーカウンタ、周期、状態の収集 |

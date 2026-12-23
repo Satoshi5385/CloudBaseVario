@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_SOURCE = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
-TASK_SOURCE = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+TASK_SOURCE = (ROOT / "SRC/app/safe_stop_service.c").read_text(encoding="utf-8")
 TASK_HEADER = (ROOT / "SRC/app/app_tasks.h").read_text(encoding="utf-8")
 SYSTEM_POLICY = (ROOT / "SRC/domain/system_policy.c").read_text(
     encoding="utf-8"
@@ -196,7 +196,7 @@ class PowerOnHoldPolicyTests(unittest.TestCase):
         self.assertIn("app_tasks_run_safe_stop();", MAIN_SOURCE)
         safe_stop = TASK_SOURCE[
             TASK_SOURCE.index("void app_workers_run_safe_stop(void)") :
-            TASK_SOURCE.index("static void request_power_off", TASK_SOURCE.index("void app_workers_run_safe_stop(void)"))
+            TASK_SOURCE.index("void request_power_off", TASK_SOURCE.index("void app_workers_run_safe_stop(void)"))
         ]
         self.assertIn("board_set_safe_indicators();", safe_stop)
         self.assertIn("board_set_power_hold(false)", safe_stop)

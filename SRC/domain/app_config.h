@@ -140,6 +140,12 @@ bool app_config_validate(const app_config_t *config);
 /** Return the number of public runtime parameters. */
 size_t app_config_parameter_count(void);
 
+/** Look up a public parameter name ignoring case. Leave the index unchanged on failure. */
+bool app_config_parameter_index(const char *name, size_t *index_out);
+
+/** Parse a complete finite console float, leaving the output unchanged on failure. */
+bool app_config_parse_float(const char *text, float *value);
+
 /** Obtain public metadata for a parameter table entry. */
 bool app_config_parameter_info(size_t index, app_parameter_info_t *info);
 

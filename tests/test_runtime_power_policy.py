@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STARTUP = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
 TASKS = (ROOT / "SRC/app/app_tasks.c").read_text(encoding="utf-8")
-WORKERS = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+WORKERS = (ROOT / "SRC/app/sensor_worker.c").read_text(encoding="utf-8")
 BMP581 = (ROOT / "SRC/platform/bmp581.c").read_text(encoding="utf-8")
 IMU = (ROOT / "SRC/platform/icm42688_hxy.c").read_text(encoding="utf-8")
 SENSOR_BUS = (ROOT / "SRC/platform/sensor_bus.c").read_text(
@@ -29,9 +29,9 @@ class RuntimePowerPolicyTests(unittest.TestCase):
         startup_lock = STARTUP.index("app_power_init(external_power_present)")
         workers_start = STARTUP.index("ret = app_tasks_start();")
         console = function_body(
-            WORKERS,
+            (ROOT / "SRC/app/console_worker.c").read_text(encoding="utf-8"),
             "void app_console_worker_task(void *context)",
-            "void app_workers_run_fatal_fallback(",
+            "\n}",
         )
         runtime_acquire = console.index("app_power_set_usb_power_present(true)")
         runtime_usb = console.index("usb_device_update_vbus()")
@@ -93,7 +93,7 @@ class RuntimePowerPolicyTests(unittest.TestCase):
         sensor_task = function_body(
             WORKERS,
             "void app_sensor_worker_task(",
-            "static bool system_sound_abort_requested(",
+            "\n}",
         )
         self.assertIn(
             "#define SENSOR_PUBLICATION_PERIOD_US INT64_C(10000)",

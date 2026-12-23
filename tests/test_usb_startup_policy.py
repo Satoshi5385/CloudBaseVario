@@ -17,7 +17,7 @@ USB_POLICY_SOURCE = (ROOT / "SRC/domain/usb_storage_policy.c").read_text(
 
 class UsbStartupPolicyTests(unittest.TestCase):
     def test_cdc_start_waits_for_sensor_initialization(self) -> None:
-        workers = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+        workers = (ROOT / "SRC/app/console_worker.c").read_text(encoding="utf-8")
         console = workers[workers.index("void app_console_worker_task(") :]
 
         self.assertNotIn("usb_device_start();", MAIN_SOURCE)

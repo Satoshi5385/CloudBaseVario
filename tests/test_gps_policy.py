@@ -1,4 +1,6 @@
 from pathlib import Path
+
+from tests.worker_source import worker_sources
 import re
 import unittest
 
@@ -6,7 +8,11 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 GPS_WORKER = (ROOT / "SRC/app/gps_worker.c").read_text(encoding="utf-8")
 GPS_PLATFORM = (ROOT / "SRC/platform/gps_l96.c").read_text(encoding="utf-8")
-APP_WORKERS = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+APP_WORKERS = worker_sources(
+    "app_workers.c",
+    "console_worker.c",
+    "console_diagnostics.c",
+)
 APP_TASKS = (ROOT / "SRC/app/app_tasks.c").read_text(encoding="utf-8")
 APP_EVENTS = (ROOT / "SRC/app/app_events.h").read_text(encoding="utf-8")
 APP_RESOURCES = (ROOT / "SRC/app/app_resources.c").read_text(encoding="utf-8")
@@ -57,7 +63,7 @@ class GpsPolicyTests(unittest.TestCase):
         ):
             self.assertIn(token, GPS_PLATFORM)
         self.assertIn("GPS_RETRY_INTERVAL_MS UINT32_C(5000)", GPS_WORKER)
-        self.assertIn("GPS_MIN_STALE_TIMEOUT_MS UINT32_C(3000)", GPS_WORKER)
+        self.assertIn("gps_stale_timeout_us(active_interval_ms)", GPS_WORKER)
         self.assertIn("gps_pmtk_ack_parse(line, &ack)", GPS_PLATFORM)
         self.assertIn("is_restart_notice(line)", GPS_PLATFORM)
         self.assertIn('strncmp(line, "$PMTK010,003*", 13U)', GPS_PLATFORM)

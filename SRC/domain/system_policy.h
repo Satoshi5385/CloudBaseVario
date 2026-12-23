@@ -113,3 +113,18 @@ uint32_t system_policy_shutdown_remaining_ms(int64_t deadline_us,
 bool system_policy_can_start_shutdown_sound(bool workers_quiesced,
                                             uint32_t remaining_ms,
                                             uint32_t sound_duration_ms);
+
+typedef struct {
+    bool pending;
+} system_shutdown_state_t;
+
+typedef enum {
+    SYSTEM_SHUTDOWN_IDLE = 0,
+    SYSTEM_SHUTDOWN_DEFER,
+    SYSTEM_SHUTDOWN_WAIT,
+    SYSTEM_SHUTDOWN_START,
+} system_shutdown_action_t;
+
+/** Latch requests while storage is active and release them when application I/O resumes. */
+system_shutdown_action_t system_policy_shutdown_step(system_shutdown_state_t *state,
+                                                    bool storage_active, bool requested);

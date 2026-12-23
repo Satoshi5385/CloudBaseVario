@@ -18,16 +18,16 @@ ESP-IDF がないホストでは、依存ロックと同じ [espressif/cjson 1.7
 configure → host-c → firmware → configuration の順に確認する。
 ホストでの成功だけでは実機の割り込みタイミング、タスク競合、消費電流は保証できない。
 
-## Phase 1 の棚卸し
+## Phase 4 時点のテスト構成
 
-下表では test_ と拡張子を省略する。host-c が27本を直接ビルドする。
+下表では test_ と拡張子を省略する。host-c が29本を直接ビルドする。
 Python の unittest は41ファイルで、下記の別途ビルドする C テストも含む。
 
 | 分野 | host-c の実行対象 | 保護する振る舞い |
 |---|---|---|
-| 電源・操作 | system_policy, auto_power_off, battery_level, switch_check, switch_check_service | デバウンス、長押し、給電・静止時間、低電圧、点検後の復元 |
+| 電源・操作 | system_policy, motion_policy, auto_power_off, battery_level, switch_check, switch_check_service | デバウンス、長押し、給電・静止時間、低電圧、点検後の復元 |
 | 計測 | vario_estimator, flight_state, imu_motion, imu_sample_buffer, imu_calibration_controller | 連続100件、時刻異常、気圧単独への復帰、飛行・静止判定、校正 |
-| 音声・入力 | vario_audio, audio_simulation, console_line_reader | 発音遷移、シミュレーション期限、行長、切断と不正入力後の復帰 |
+| 音声・入力 | audio_controls, vario_audio, audio_simulation, console_line_reader | 発音遷移、シミュレーション期限、行長、切断と不正入力後の復帰 |
 | 設定 | app_config, config_json | 値域・相互制約、失敗時の値保持、共有範囲、欠損・重複時の扱い |
 | 通信 | gps_nmea, lk8ex1, ble_nus_tx | GPS文の組み合わせ・ACK、送信形式、分割送信 |
 | 記録媒体 | usb_storage_policy, msc_file_sync, storage_psram_buffer | 所有権、未完了書き込み、ファイル同期、バッファ境界 |
@@ -41,9 +41,13 @@ Python の unittest は41ファイルで、下記の別途ビルドする C テ�
 - coding_rules、config_flash_image、SDK設定・パーティション検査は成果物や構成に対する検証として維持する。
 - vario_estimator_quality_policy の Python 再計算とヘッダの文字列検査は廃止。vario_estimator で仕様書の参照値、診断値、異常後の復帰を実装に対して確認する。
 
-### app_workers.c 分割前に置き換える検査
+motion_policy は設定変更・欠測時のリセット、GPS受信間隔と鮮度の境界、外部給電・MSC利用中の自動停止抑止を検証する。
+system_policy は停止要求を保留し、ストレージ解放時に受理する動作も検証する。
+audio_controls は音量の循環、消音時の通知音、設定とスイッチ操作の優先順位を検証する。
 
-次の19ファイルは分割前のソースを直接参照する。ファイル単位で消さず、右列の観点を代替テストで確認してから、変数名や関数配置だけを制約する検査を削除する。
+### ワーカー分割後に残る静的検査
+
+Phase 3 で次の19ファイルの参照先を各機能の実装に合わせた。ファイル単位で消さず、右列の観点を代替テストで確認してから、変数名や関数配置だけを制約する検査を削除する。
 
 | 対象 | Python テスト | 代替テストで観測する結果 |
 |---|---|---|

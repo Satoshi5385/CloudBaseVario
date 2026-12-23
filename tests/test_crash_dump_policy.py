@@ -6,7 +6,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 USB = (ROOT / "SRC/platform/usb_device_service.c").read_text(encoding="utf-8")
 STARTUP = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
-WORKERS = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+WORKERS = (ROOT / "SRC/app/console_diagnostics.c").read_text(encoding="utf-8")
 
 
 class CrashDumpPolicyTests(unittest.TestCase):

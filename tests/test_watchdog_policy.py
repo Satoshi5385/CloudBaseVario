@@ -1,12 +1,21 @@
 import unittest
 from pathlib import Path
 
+from tests.worker_source import worker_function, worker_sources
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
 STARTUP = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
 TASKS = (ROOT / "SRC/app/app_tasks.c").read_text(encoding="utf-8")
-WORKERS = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+WORKERS = worker_sources(
+    "app_workers.c",
+    "sensor_worker.c",
+    "audio_worker.c",
+    "safe_stop_service.c",
+    "console_worker.c",
+    "console_diagnostics.c",
+)
 BLE_WORKER = (ROOT / "SRC/app/ble_tx_worker.c").read_text(encoding="utf-8")
 UPDATE = (ROOT / "SRC/platform/firmware_update.c").read_text(encoding="utf-8")
 SERVICE = (ROOT / "SRC/platform/watchdog_service.c").read_text(encoding="utf-8")
@@ -84,10 +93,7 @@ class WatchdogPolicyTests(unittest.TestCase):
             "WATCHDOG_ACTOR_SYSTEM",
         ):
             self.assertIn(actor, STARTUP + TASKS + WORKERS)
-        console = WORKERS[
-            WORKERS.index("void app_console_worker_task") :
-            WORKERS.index("void app_workers_run_fatal_fallback")
-        ]
+        console = worker_function(WORKERS, "void app_console_worker_task")
         self.assertNotIn("watchdog_service_register_current", console)
         self.assertNotIn("watchdog_service_register_current", BLE_WORKER)
 

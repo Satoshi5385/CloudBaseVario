@@ -9,6 +9,41 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 class CodingRulesTests(unittest.TestCase):
+    def test_header_returns_are_not_public_declarations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "sample.h").write_text(
+                "#pragma once\n"
+                "#include <stdint.h>\n"
+                "/** Read the configured interval. */\n"
+                "int64_t interval_us(void);\n"
+                "/** Select the timeout. */\n"
+                "static inline int64_t timeout_us(int use_default) {\n"
+                "    if (use_default) {\n"
+                "        return INT64_C(3000000);\n"
+                "    }\n"
+                "    return interval_us();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual([], audit_source_tree(root))
+
+    def test_header_requires_doxygen_for_each_public_declaration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "sample.h").write_text(
+                "#pragma once\n"
+                "/** Read the value. */\n"
+                "int read_value(void);\n"
+                "void reset_value(void);\n",
+                encoding="utf-8",
+            )
+            violations = audit_source_tree(root)
+        self.assertEqual(
+            [(4, "public function lacks Doxygen comment")],
+            [(v.line, v.message) for v in violations],
+        )
+
     def test_project_owned_c_source_complies(self):
         violations = audit_source_tree(PROJECT_ROOT / "SRC")
         messages = [violation.format(PROJECT_ROOT) for violation in violations]

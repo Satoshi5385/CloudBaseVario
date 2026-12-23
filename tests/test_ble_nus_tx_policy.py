@@ -8,7 +8,7 @@ DOMAIN_HEADER = (ROOT / "SRC/domain/ble_nus_tx.h").read_text(encoding="utf-8")
 PLATFORM = (ROOT / "SRC/platform/ble_vario.c").read_text(encoding="utf-8")
 PLATFORM_HEADER = (ROOT / "SRC/platform/ble_vario.h").read_text(encoding="utf-8")
 WORKER = (ROOT / "SRC/app/ble_tx_worker.c").read_text(encoding="utf-8")
-DIAGNOSTICS = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+DIAGNOSTICS = (ROOT / "SRC/app/console_diagnostics.c").read_text(encoding="utf-8")
 CI = "\n".join(
     (
         (ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8"),

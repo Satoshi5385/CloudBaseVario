@@ -2,10 +2,15 @@ import re
 import unittest
 from pathlib import Path
 
+from tests.worker_source import worker_sources
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_SOURCE = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
-TASK_SOURCE = (ROOT / "SRC/app/app_workers.c").read_text(encoding="utf-8")
+TASK_SOURCE = worker_sources(
+    "sensor_worker.c",
+    "console_worker.c",
+)
 RESOURCE_HEADER = (ROOT / "SRC/app/app_events.h").read_text(
     encoding="utf-8"
 )

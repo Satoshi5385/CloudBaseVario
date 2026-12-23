@@ -230,7 +230,20 @@ static void test_shutdown_deadline_policy(void) {
                SYSTEM_POLICY_POWER_OFF_HOLD_MS) == 0U);
 }
 
+static void test_deferred_shutdown(void) {
+    system_shutdown_state_t state = {0};
+
+    assert(system_policy_shutdown_step(&state, true, false) == SYSTEM_SHUTDOWN_IDLE);
+    assert(system_policy_shutdown_step(&state, true, true) == SYSTEM_SHUTDOWN_DEFER);
+    assert(system_policy_shutdown_step(&state, true, true) == SYSTEM_SHUTDOWN_WAIT);
+    assert(system_policy_shutdown_step(&state, true, false) == SYSTEM_SHUTDOWN_WAIT);
+    assert(system_policy_shutdown_step(&state, false, false) == SYSTEM_SHUTDOWN_START);
+    assert(system_policy_shutdown_step(&state, false, false) == SYSTEM_SHUTDOWN_IDLE);
+    assert(system_policy_shutdown_step(&state, false, true) == SYSTEM_SHUTDOWN_START);
+}
+
 int main(void) {
+    test_deferred_shutdown();
     test_startup_press_is_not_power_off();
     test_sw1_short_and_one_second_hold();
     test_sw1_bounce_does_not_trigger_short_press();

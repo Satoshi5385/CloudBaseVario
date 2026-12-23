@@ -5,6 +5,7 @@
 
 #include "app/app_events.h"
 #include "app/app_resources.h"
+#include "domain/gps_freshness.h"
 #include "domain/gps_nmea.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -15,7 +16,6 @@
 
 #define GPS_RETRY_INTERVAL_MS UINT32_C(5000)
 #define GPS_READ_TIMEOUT_MS UINT32_C(100)
-#define GPS_MIN_STALE_TIMEOUT_MS UINT32_C(3000)
 
 static const char *TAG = "gps_worker";
 
@@ -85,15 +85,6 @@ static bool wait_retry_or_stop(void) {
         vTaskDelay(pdMS_TO_TICKS(GPS_READ_TIMEOUT_MS));
     }
     return true;
-}
-
-static uint32_t stale_timeout_ms(uint32_t interval_ms) {
-    uint32_t timeout_ms = interval_ms * 3U;
-
-    if (timeout_ms < GPS_MIN_STALE_TIMEOUT_MS) {
-        timeout_ms = GPS_MIN_STALE_TIMEOUT_MS;
-    }
-    return timeout_ms;
 }
 
 void gps_worker_task(void *context) {
@@ -218,7 +209,7 @@ void gps_worker_task(void *context) {
             }
 
             if (now_us - last_sentence_us >
-                (int64_t) stale_timeout_ms(active_interval_ms) * 1000) {
+                gps_stale_timeout_us(active_interval_ms)) {
                 snapshot.last_error = ESP_ERR_TIMEOUT;
                 break;
             }
