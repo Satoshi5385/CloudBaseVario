@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
@@ -22,6 +21,7 @@
 #include "domain/firmware_update_policy.h"
 #include "platform/board.h"
 #include "platform/firmware_auth.h"
+#include "platform/firmware_files.h"
 #include "platform/usb_device_service.h"
 #include "platform/watchdog_service.h"
 
@@ -46,7 +46,6 @@
 #define UPDATE_LED_TASK_PRIORITY 1U
 #define UPDATE_LED_STOP_MARGIN_MS UINT32_C(10)
 #define UPDATE_CONFIRMATION_POLL_MS UINT32_C(10)
-#define UPDATE_PATH_BUFFER_SIZE 64U
 #define UPDATE_STATUS_TEXT_SIZE 384U
 #define UPDATE_PRINTABLE_ASCII_MIN UINT8_C(0x20)
 #define UPDATE_PRINTABLE_ASCII_MAX UINT8_C(0x7e)
@@ -102,94 +101,28 @@ typedef struct {
     firmware_auth_failure_t auth_failure;
 } update_image_info_t;
 
-static void make_path_at(const char *mount_path, const char *name,
-                         char *path, size_t capacity) {
-    (void) snprintf(path, capacity, "%s/%s", mount_path, name);
-}
-
 static void make_input_path(const char *name, char *path, size_t capacity) {
-    make_path_at(active_source->input_mount_path, name, path, capacity);
+    firmware_file_path(active_source->input_mount_path, name, path, capacity);
 }
 
 static void make_state_path(const char *name, char *path, size_t capacity) {
-    make_path_at(active_source->state_mount_path, name, path, capacity);
-}
-
-static bool file_exists_at(const char *mount_path, const char *name) {
-    char path[UPDATE_PATH_BUFFER_SIZE];
-    struct stat info;
-    make_path_at(mount_path, name, path, sizeof(path));
-    return stat(path, &info) == 0 && S_ISREG(info.st_mode);
+    firmware_file_path(active_source->state_mount_path, name, path, capacity);
 }
 
 static bool input_file_exists(const char *name) {
-    return file_exists_at(active_source->input_mount_path, name);
+    return firmware_file_exists(active_source->input_mount_path, name);
 }
 
 static bool state_file_exists(const char *name) {
-    return file_exists_at(active_source->state_mount_path, name);
+    return firmware_file_exists(active_source->state_mount_path, name);
 }
 
 static esp_err_t remove_state_if_present(const char *name) {
-    char path[UPDATE_PATH_BUFFER_SIZE];
-    make_state_path(name, path, sizeof(path));
-    if (unlink(path) == 0 || errno == ENOENT) {
-        return ESP_OK;
-    }
-    return ESP_FAIL;
-}
-
-static esp_err_t move_file_at(const char *mount_path, const char *from_name,
-                              const char *to_name) {
-    char from_path[UPDATE_PATH_BUFFER_SIZE];
-    char to_path[UPDATE_PATH_BUFFER_SIZE];
-    esp_err_t result = ESP_FAIL;
-
-    make_path_at(mount_path, from_name, from_path, sizeof(from_path));
-    make_path_at(mount_path, to_name, to_path, sizeof(to_path));
-    (void) unlink(to_path);
-    if (rename(from_path, to_path) == 0) {
-        result = ESP_OK;
-    }
-    return result;
+    return firmware_file_remove(active_source->state_mount_path, name);
 }
 
 static esp_err_t move_input_file(const char *from_name, const char *to_name) {
-    return move_file_at(active_source->input_mount_path, from_name, to_name);
-}
-
-static esp_err_t write_text_atomic_at(const char *mount_path,
-                                      const char *filename,
-                                      const char *temp_filename,
-                                      const void *contents,
-                                      size_t content_length) {
-    char path[UPDATE_PATH_BUFFER_SIZE];
-    char temp_path[UPDATE_PATH_BUFFER_SIZE];
-    FILE *file;
-    esp_err_t ret = ESP_OK;
-
-    make_path_at(mount_path, filename, path, sizeof(path));
-    make_path_at(mount_path, temp_filename, temp_path, sizeof(temp_path));
-    file = fopen(temp_path, "wb");
-    if (file == NULL) {
-        return ESP_FAIL;
-    }
-    if (fwrite(contents, 1U, content_length, file) != content_length ||
-        fflush(file) != 0 || fsync(fileno(file)) != 0) {
-        ret = ESP_FAIL;
-    }
-    if (fclose(file) != 0) {
-        ret = ESP_FAIL;
-    }
-    if (ret == ESP_OK) {
-        (void) unlink(path);
-        if (rename(temp_path, path) != 0) {
-            ret = ESP_FAIL;
-        }
-    } else {
-        (void) unlink(temp_path);
-    }
-    return ret;
+    return firmware_file_move(active_source->input_mount_path, from_name, to_name);
 }
 
 static esp_err_t write_status(const char *format, ...) {
@@ -214,15 +147,15 @@ static esp_err_t write_status(const char *format, ...) {
         return ESP_ERR_INVALID_SIZE;
     }
     length += source_length;
-    ret = write_text_atomic_at(active_source->state_mount_path,
-                               UPDATE_STATUS_NAME, UPDATE_STATUS_TEMP_NAME,
-                               text, (size_t) length);
+    ret = firmware_file_write(active_source->state_mount_path,
+                              UPDATE_STATUS_NAME, UPDATE_STATUS_TEMP_NAME,
+                              text, (size_t) length);
     if (ret == ESP_OK &&
         active_source->source == FIRMWARE_UPDATE_SOURCE_PSRAM) {
-        (void) write_text_atomic_at(active_source->input_mount_path,
-                                    UPDATE_STATUS_NAME,
-                                    UPDATE_STATUS_TEMP_NAME,
-                                    text, (size_t) length);
+        (void) firmware_file_write(active_source->input_mount_path,
+                                   UPDATE_STATUS_NAME,
+                                   UPDATE_STATUS_TEMP_NAME,
+                                   text, (size_t) length);
     }
     return ret;
 }
@@ -293,7 +226,7 @@ static esp_err_t inspect_image_at(const char *mount_path, const char *name,
         *project_mismatch = false;
     }
     memset(info, 0, sizeof(*info));
-    make_path_at(mount_path, name, path, sizeof(path));
+    firmware_file_path(mount_path, name, path, sizeof(path));
     if (stat(path, &file_info) != 0 || !S_ISREG(file_info.st_mode)) {
         return ESP_ERR_NOT_FOUND;
     }
@@ -558,10 +491,10 @@ static esp_err_t write_pending_record(const esp_partition_t *target,
         &record, (uint32_t) info->size, target->address,
         info->descriptor.app_elf_sha256, info->descriptor.version,
         target->label);
-    return write_text_atomic_at(active_source->state_mount_path,
-                                UPDATE_PENDING_NAME,
-                                UPDATE_PENDING_TEMP_NAME,
-                                &record, sizeof(record));
+    return firmware_file_write(active_source->state_mount_path,
+                               UPDATE_PENDING_NAME,
+                               UPDATE_PENDING_TEMP_NAME,
+                               &record, sizeof(record));
 }
 
 /* Keep the marker until the result is durable, so cleanup can be retried. */
@@ -1064,8 +997,8 @@ esp_err_t firmware_update_process_recovery(bool external_power_present) {
     if (ret != ESP_OK) {
         return ret;
     }
-    make_path_at(psram_source_context.input_mount_path, UPDATE_INPUT_NAME,
-                 path, sizeof(path));
+    firmware_file_path(psram_source_context.input_mount_path, UPDATE_INPUT_NAME,
+                       path, sizeof(path));
     stat_result = stat(path, &file_info);
     stat_error = errno;
     usb_device_storage_end_app_io();

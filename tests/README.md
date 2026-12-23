@@ -18,9 +18,9 @@ ESP-IDF がないホストでは、依存ロックと同じ [espressif/cjson 1.7
 configure → host-c → firmware → configuration の順に確認する。
 ホストでの成功だけでは実機の割り込みタイミング、タスク競合、消費電流は保証できない。
 
-## Phase 4 時点のテスト構成
+## Phase 5 時点のテスト構成
 
-下表では test_ と拡張子を省略する。host-c が29本を直接ビルドする。
+下表では test_ と拡張子を省略する。host-c が32本を直接ビルドする。
 Python の unittest は41ファイルで、下記の別途ビルドする C テストも含む。
 
 | 分野 | host-c の実行対象 | 保護する振る舞い |
@@ -29,9 +29,9 @@ Python の unittest は41ファイルで、下記の別途ビルドする C テ�
 | 計測 | vario_estimator, flight_state, imu_motion, imu_sample_buffer, imu_calibration_controller | 連続100件、時刻異常、気圧単独への復帰、飛行・静止判定、校正 |
 | 音声・入力 | audio_controls, vario_audio, audio_simulation, console_line_reader | 発音遷移、シミュレーション期限、行長、切断と不正入力後の復帰 |
 | 設定 | app_config, config_json | 値域・相互制約、失敗時の値保持、共有範囲、欠損・重複時の扱い |
-| 通信 | gps_nmea, lk8ex1, ble_nus_tx | GPS文の組み合わせ・ACK、送信形式、分割送信 |
+| 通信 | gps_nmea, lk8ex1, ble_nus_tx, ble_battery, ble_tx_power | GPS文の組み合わせ・ACK、送信形式、分割送信、電池通知の値と送信電力の設定 |
 | 記録媒体 | usb_storage_policy, msc_file_sync, storage_psram_buffer | 所有権、未完了書き込み、ファイル同期、バッファ境界 |
-| 起動・復旧 | firmware_update_policy, firmware_pending_record, firmware_metadata, board_identity, board_info, watchdog_recovery_policy | 更新可否、保留記録、機種識別、復旧判断 |
+| 起動・復旧 | firmware_files, firmware_update_policy, firmware_pending_record, firmware_metadata, board_identity, board_info, watchdog_recovery_policy | 更新ファイルの書込み・移動・一時ファイル作成失敗、更新可否、保留記録、機種識別、復旧判断 |
 
 ### Python から実行するテストの扱い
 

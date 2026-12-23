@@ -1,13 +1,11 @@
 #include "platform/ble_vario.h"
 
-#include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 
-#include "domain/battery_level.h"
-#include "esp_bt.h"
+#include "platform/ble_tx_power.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -57,19 +55,6 @@
 #define BATTERY_SERVICE_UUID UINT16_C(0x180F)
 #define BATTERY_LEVEL_UUID UINT16_C(0x2A19)
 #define BATTERY_LEVEL_STATUS_UUID UINT16_C(0x2BED)
-#define BATTERY_POWER_STATE_PRESENT UINT16_C(0x0001)
-#define BATTERY_POWER_STATE_WIRED_EXTERNAL UINT16_C(0x0002)
-#define BATTERY_POWER_STATE_CHARGING UINT16_C(0x0020)
-#define BATTERY_POWER_STATE_DISCHARGING_ACTIVE UINT16_C(0x0040)
-
-_Static_assert((BATTERY_POWER_STATE_PRESENT |
-                BATTERY_POWER_STATE_WIRED_EXTERNAL |
-                BATTERY_POWER_STATE_CHARGING) == UINT16_C(0x0023),
-               "Unexpected charging power-state encoding");
-_Static_assert((BATTERY_POWER_STATE_PRESENT |
-                BATTERY_POWER_STATE_DISCHARGING_ACTIVE) == UINT16_C(0x0041),
-               "Unexpected discharging power-state encoding");
-
 #define NUS_SERVICE_UUID_BYTES                                                                     \
     0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x01, 0x00, 0x40, 0x6e
 #define NUS_RX_UUID_BYTES                                                                          \
@@ -95,12 +80,8 @@ static uint16_t battery_level_value_handle = 0U;
 static uint16_t battery_level_status_value_handle = 0U;
 static uint8_t own_address_type = 0U;
 static uint8_t battery_level_percent = 0U;
-static uint8_t battery_level_status[BLE_VARIO_BATTERY_LEVEL_STATUS_SIZE] = {
-    0U,
-    (uint8_t) BATTERY_POWER_STATE_DISCHARGING_ACTIVE |
-        (uint8_t) BATTERY_POWER_STATE_PRESENT,
-    0U,
-};
+static uint8_t battery_level_status[BLE_VARIO_BATTERY_LEVEL_STATUS_SIZE] =
+    BLE_BATTERY_DISCHARGING_STATUS;
 static bool notification_subscribed = false;
 static bool nimble_initialized = false;
 static bool stop_requested = false;
@@ -118,82 +99,6 @@ static bool gap_nus_subscribed;
 
 static int ble_gap_event_handler(struct ble_gap_event *event, void *context);
 static int ble_start_advertising(void);
-
-static bool ble_tx_power_level(app_bluetooth_tx_power_t tx_power,
-                               esp_power_level_t *level) {
-    switch (tx_power) {
-    case APP_BLUETOOTH_TX_POWER_MIN:
-        if (level != NULL) {
-            *level = ESP_PWR_LVL_N24;
-        }
-        return true;
-    case APP_BLUETOOTH_TX_POWER_LOW:
-        if (level != NULL) {
-            *level = ESP_PWR_LVL_N12;
-        }
-        return true;
-    case APP_BLUETOOTH_TX_POWER_NORMAL:
-        if (level != NULL) {
-            *level = ESP_PWR_LVL_N0;
-        }
-        return true;
-    case APP_BLUETOOTH_TX_POWER_HIGH:
-        if (level != NULL) {
-            *level = ESP_PWR_LVL_P9;
-        }
-        return true;
-    default:
-        return false;
-    }
-}
-
-static esp_err_t ble_apply_base_tx_power(
-    app_bluetooth_tx_power_t tx_power) {
-    esp_power_level_t level = ESP_PWR_LVL_INVALID;
-    esp_err_t first_error = ESP_OK;
-    esp_err_t ret = ESP_OK;
-    int32_t dbm = app_config_bluetooth_tx_power_dbm(tx_power);
-
-    if (!ble_tx_power_level(tx_power, &level)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    ret = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, level);
-    if (ret != ESP_OK) {
-        first_error = ret;
-        ESP_LOGW(TAG, "failed to set default BLE TX power to %ld dBm: %s",
-                 (long) dbm, esp_err_to_name(ret));
-    }
-    ret = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, level);
-    if (ret != ESP_OK) {
-        if (first_error == ESP_OK) {
-            first_error = ret;
-        }
-        ESP_LOGW(TAG,
-                 "failed to set advertising BLE TX power to %ld dBm: %s",
-                 (long) dbm, esp_err_to_name(ret));
-    }
-    return first_error;
-}
-
-static esp_err_t ble_apply_connection_tx_power(
-    uint16_t handle, app_bluetooth_tx_power_t tx_power) {
-    esp_power_level_t level = ESP_PWR_LVL_INVALID;
-    esp_err_t ret = ESP_OK;
-
-    if (handle == BLE_HS_CONN_HANDLE_NONE ||
-        !ble_tx_power_level(tx_power, &level)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    ret = esp_ble_tx_power_set_enhanced(
-        ESP_BLE_ENHANCED_PWR_TYPE_CONN, handle, level);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG,
-                 "failed to set connection BLE TX power to %ld dBm: %s",
-                 (long) app_config_bluetooth_tx_power_dbm(tx_power),
-                 esp_err_to_name(ret));
-    }
-    return ret;
-}
 
 static void ble_notify_tx_worker(void) {
     portENTER_CRITICAL(&ble_state_lock);
@@ -653,7 +558,7 @@ esp_err_t ble_vario_init(app_bluetooth_tx_power_t tx_power) {
         return ret;
     }
 
-    if (!ble_tx_power_level(tx_power, NULL)) {
+    if (!ble_tx_power_valid(tx_power)) {
         (void) nimble_port_deinit();
         return ESP_ERR_INVALID_ARG;
     }
@@ -718,7 +623,7 @@ esp_err_t ble_vario_apply_tx_power(app_bluetooth_tx_power_t tx_power) {
     esp_err_t first_error = ESP_OK;
     esp_err_t ret = ESP_OK;
 
-    if (!ble_tx_power_level(tx_power, NULL)) {
+    if (!ble_tx_power_valid(tx_power)) {
         return ESP_ERR_INVALID_ARG;
     }
     portENTER_CRITICAL(&ble_state_lock);
@@ -835,30 +740,6 @@ bool ble_vario_notify_active(void) {
            now_us - success_us <= INT64_C(500000);
 }
 
-uint8_t ble_vario_battery_level_from_voltage(float battery_voltage_v) {
-    return battery_level_percent_from_voltage(battery_voltage_v);
-}
-
-void ble_vario_format_battery_level_status(
-    bool external_power_present,
-    uint8_t status[BLE_VARIO_BATTERY_LEVEL_STATUS_SIZE]) {
-    uint16_t power_state = BATTERY_POWER_STATE_PRESENT;
-
-    if (status == NULL) {
-        return;
-    }
-    if (external_power_present) {
-        power_state |= BATTERY_POWER_STATE_WIRED_EXTERNAL |
-                       BATTERY_POWER_STATE_CHARGING;
-    } else {
-        power_state |= BATTERY_POWER_STATE_DISCHARGING_ACTIVE;
-    }
-
-    status[0] = 0U;
-    status[1] = (uint8_t) (power_state & UINT16_C(0x00FF));
-    status[2] = (uint8_t) (power_state >> 8U);
-}
-
 void ble_vario_update_battery(const system_snapshot_t *system) {
     uint8_t next_status[BLE_VARIO_BATTERY_LEVEL_STATUS_SIZE] = {0};
     uint8_t next_level = 0U;
@@ -875,14 +756,7 @@ void ble_vario_update_battery(const system_snapshot_t *system) {
     }
     ble_vario_format_battery_level_status(
         system->external_power_present, next_status);
-    level_valid = system->battery_display_valid &&
-                  isfinite(system->battery_display_voltage_v) &&
-                  system->battery_display_voltage_v >= 0.0f;
-    if (level_valid) {
-        next_level =
-            ble_vario_battery_level_from_voltage(
-                system->battery_display_voltage_v);
-    }
+    level_valid = ble_battery_display_level(system, &next_level);
 
     portENTER_CRITICAL(&ble_state_lock);
     if (level_valid) {

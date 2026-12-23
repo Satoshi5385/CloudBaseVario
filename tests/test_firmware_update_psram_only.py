@@ -39,7 +39,7 @@ class PsramOnlyUpdateTests(unittest.TestCase):
         ))
         # A Flash BAD transition must not be hidden in an untested OTA branch.
         self.assertNotIn("move_state_file(", source)
-        self.assertNotIn("move_file_at(active_source->state_mount_path,", source)
+        self.assertNotIn("firmware_file_move(active_source->state_mount_path,", source)
         self.assertEqual(source.count("UPDATE_BAD_NAME"), 3)
         boot = section(source, "esp_err_t firmware_update_process_boot(",
                        "esp_err_t firmware_update_process_recovery(")
@@ -50,7 +50,8 @@ class PsramOnlyUpdateTests(unittest.TestCase):
             "update_diagnostics.state == FIRMWARE_UPDATE_STORAGE_BUSY ||",
             startup,
         )
-        self.assertIn("recovery pending-state cleanup failed", startup)
+        recovery = (ROOT / "SRC/app/startup_recovery.c").read_text(encoding="utf-8")
+        self.assertIn("recovery pending-state cleanup failed", recovery)
         apply = section(source, "static esp_err_t apply_update(",
                         "bool firmware_update_running_image_pending_verify(")
         self.assertNotIn("move_input_file(", apply)
