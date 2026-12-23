@@ -140,6 +140,10 @@ run_host_c_tests() (
         echo "Run the ESP-IDF configure stage or set CJSON_DIR to the cJSON source directory." >&2
         return 1
     fi
+    compile_and_run test_ble_pairing_storage \
+        -I tests/ble_stubs -I tests/host_stubs -I SRC -I "$cjson_dir" \
+        tests/test_ble_pairing_storage.c SRC/platform/ble_pairing_storage.c \
+        "$cjson_dir/cJSON.c" -lm
     compile_and_run test_config_json \
         -I tests/host_stubs -I SRC \
         -I "$cjson_dir" \

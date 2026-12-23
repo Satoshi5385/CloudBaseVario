@@ -47,6 +47,7 @@ idf_component_register(
         "platform/app_power.c"
         "platform/audio_output.c"
         "platform/ble_pairing.c"
+        "platform/ble_pairing_storage.c"
         "platform/ble_vario.c"
         "platform/ble_tx_power.c"
         "platform/bmp581.c"

@@ -3,8 +3,6 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DOMAIN = (ROOT / "SRC/domain/ble_nus_tx.c").read_text(encoding="utf-8")
-DOMAIN_HEADER = (ROOT / "SRC/domain/ble_nus_tx.h").read_text(encoding="utf-8")
 PLATFORM = (ROOT / "SRC/platform/ble_vario.c").read_text(encoding="utf-8")
 PLATFORM_HEADER = (ROOT / "SRC/platform/ble_vario.h").read_text(encoding="utf-8")
 WORKER = (ROOT / "SRC/app/ble_tx_worker.c").read_text(encoding="utf-8")
@@ -27,20 +25,7 @@ class BleNusTxPolicyTests(unittest.TestCase):
         self.assertNotIn("ble_vario_notify_gps_pair", PLATFORM_HEADER)
         self.assertNotIn("BLE_GAP_EVENT_NOTIFY_TX", PLATFORM)
 
-    def test_scheduler_owns_latest_only_and_round_robin_policy(self) -> None:
-        self.assertIn("pending_lk8ex1", DOMAIN_HEADER)
-        self.assertIn("pending_gps", DOMAIN_HEADER)
-        self.assertIn("last_selected_source", DOMAIN_HEADER)
-        self.assertIn("BLE_NUS_TX_OFFER_REPLACED", DOMAIN)
-        self.assertIn("state->last_selected_source == BLE_NUS_TX_SOURCE_LK8EX1", DOMAIN)
-        self.assertIn("state->resync_pending = true", DOMAIN)
-
-    def test_worker_enforces_four_token_non_accumulating_budget(self) -> None:
-        self.assertIn("BLE_NUS_TX_TOKENS_PER_INTERVAL 4U", DOMAIN_HEADER)
-        self.assertIn(
-            "state->available_tokens = BLE_NUS_TX_TOKENS_PER_INTERVAL;",
-            DOMAIN,
-        )
+    def test_worker_connects_scheduler_to_connection_timing(self) -> None:
         self.assertIn("ble_nus_tx_take_token(tx_state)", WORKER)
         self.assertIn("ble_nus_tx_defer_until_refill(tx_state)", WORKER)
         self.assertIn("DEFAULT_CONNECTION_INTERVAL_US UINT32_C(30000)", WORKER)

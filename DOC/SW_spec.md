@@ -780,6 +780,8 @@ typedef struct {
 | `domain` | `ble_battery` | 電池表示値の検証とBattery Serviceの通知データ生成 |
 | `domain` | `usb_storage_policy` | APP/HOST所有権とmount・公開可否の状態遷移 |
 | `platform` | `ble_tx_power` | BLE送信電力の変換と既定値・広告・接続への適用 |
+| `platform` | `ble_pairing` | NimBLEの接続・ボンド管理と端末名取得 |
+| `platform` | `ble_pairing_storage` | 所有端末・端末名・解除予約のNVS保存とUSB向けJSON公開 |
 | `platform` | `ble_vario` | NimBLE NUS、接続、GATT、fragment、Notify |
 | `platform` | `usb_generated_files` | 通常・復旧用INFO.TXT、設定エディター、クラッシュ情報の生成 |
 | `platform` | `usb_device_service` | TinyUSB CDC + MSC transport、self-powered VBUS、接続診断 |

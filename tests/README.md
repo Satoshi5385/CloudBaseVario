@@ -18,10 +18,10 @@ ESP-IDF がないホストでは、依存ロックと同じ [espressif/cjson 1.7
 configure → host-c → firmware → configuration の順に確認する。
 ホストでの成功だけでは実機の割り込みタイミング、タスク競合、消費電流は保証できない。
 
-## Phase 5 時点のテスト構成
+## Phase 6 時点のテスト構成
 
-下表では test_ と拡張子を省略する。host-c が32本を直接ビルドする。
-Python の unittest は41ファイルで、下記の別途ビルドする C テストも含む。
+下表では test_ と拡張子を省略する。host-c が33本を直接ビルドする。
+Python の unittest は40ファイルで、下記の別途ビルドする C テストも含む。
 
 | 分野 | host-c の実行対象 | 保護する振る舞い |
 |---|---|---|
@@ -29,14 +29,15 @@ Python の unittest は41ファイルで、下記の別途ビルドする C テ�
 | 計測 | vario_estimator, flight_state, imu_motion, imu_sample_buffer, imu_calibration_controller | 連続100件、時刻異常、気圧単独への復帰、飛行・静止判定、校正 |
 | 音声・入力 | audio_controls, vario_audio, audio_simulation, console_line_reader | 発音遷移、シミュレーション期限、行長、切断と不正入力後の復帰 |
 | 設定 | app_config, config_json | 値域・相互制約、失敗時の値保持、共有範囲、欠損・重複時の扱い |
-| 通信 | gps_nmea, lk8ex1, ble_nus_tx, ble_battery, ble_tx_power | GPS文の組み合わせ・ACK、送信形式、分割送信、電池通知の値と送信電力の設定 |
+| 通信 | gps_nmea, lk8ex1, ble_nus_tx, ble_battery, ble_tx_power, ble_pairing_storage | GPS文の組み合わせ・ACK、送信形式、分割送信、電池通知の値と送信電力の設定、ペアリング情報の保存・公開・解除予約 |
 | 記録媒体 | usb_storage_policy, msc_file_sync, storage_psram_buffer | 所有権、未完了書き込み、ファイル同期、バッファ境界 |
 | 起動・復旧 | firmware_files, firmware_update_policy, firmware_pending_record, firmware_metadata, board_identity, board_info, watchdog_recovery_policy | 更新ファイルの書込み・移動・一時ファイル作成失敗、更新可否、保留記録、機種識別、復旧判断 |
 
 ### Python から実行するテストの扱い
 
 - firmware_update_psram_only、sd_card_storage、storage_spiflash_wl_boundary、usb_msc_write_runtime は同名の C テストをビルドする。host-c への二重登録は不要。
-- ble_pairing_storage は C コードを抽出して実行する。永続化の検証を維持し、分離後はモジュール単位でリンクする。
+- ble_pairing_storage は host-c で製品モジュールをリンクし、模擬NVSと一時ディレクトリで検証する。端末名のUTF-8、JSON出力、別端末への切替、保存失敗と再試行、解除予約の消去順序を確認する。
+- ble_nus_tx の送信枠、最新データの優先、交互送信、再同期はCテストで確認する。Python側はワーカーと通信処理の接続、診断とSDK設定を確認する。
 - audio_sim_browser、monitor_gui_*、setting_json_robustness はツール側の動作を検証する。設定 JSON の C 版と Python 版は利用者が異なるため両方残す。
 - coding_rules、config_flash_image、SDK設定・パーティション検査は成果物や構成に対する検証として維持する。
 - vario_estimator_quality_policy の Python 再計算とヘッダの文字列検査は廃止。vario_estimator で仕様書の参照値、診断値、異常後の復帰を実装に対して確認する。
