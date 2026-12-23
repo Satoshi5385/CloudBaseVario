@@ -73,6 +73,14 @@ run_host_c_tests() (
     compile_and_run test_imu_sample_buffer \
         -I SRC tests/test_imu_sample_buffer.c \
         SRC/domain/imu_sample_buffer.c
+    compile_and_run test_firmware_files \
+        -D_POSIX_C_SOURCE=200809L -I tests/host_stubs -I SRC \
+        tests/test_firmware_files.c SRC/platform/firmware_files.c
+    compile_and_run test_ble_battery \
+        -I SRC tests/test_ble_battery.c SRC/domain/ble_battery.c SRC/domain/battery_level.c -lm
+    compile_and_run test_ble_tx_power \
+        -I tests/ble_stubs -I tests/host_stubs -I SRC tests/test_ble_tx_power.c \
+        SRC/platform/ble_tx_power.c SRC/domain/app_config.c -lm
     compile_and_run test_firmware_update_policy \
         -I SRC tests/test_firmware_update_policy.c \
         SRC/domain/firmware_update_policy.c -lm

@@ -4,6 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 STARTUP = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
+RECOVERY = (ROOT / "SRC/app/startup_recovery.c").read_text(encoding="utf-8")
 BOARD = (ROOT / "SRC/platform/board.c").read_text(encoding="utf-8")
 USB = (ROOT / "SRC/platform/usb_device_service.c").read_text(encoding="utf-8")
 USB_HEADER = (ROOT / "SRC/platform/usb_device_service.h").read_text(
@@ -23,7 +24,7 @@ def body(source: str, start_text: str, end_text: str) -> str:
 class RecoveryModePolicyTests(unittest.TestCase):
     def test_recovery_flash_boot_restarts_without_storage_shutdown(self) -> None:
         command = body(
-            STARTUP,
+            RECOVERY,
             "static void recovery_service_cdc(void)",
             "static esp_err_t recovery_release_storage",
         )
@@ -51,7 +52,7 @@ class RecoveryModePolicyTests(unittest.TestCase):
 
     def test_recovery_status_reports_previous_reset(self) -> None:
         diagnostics = body(
-            STARTUP,
+            RECOVERY,
             "static void recovery_write_diagnostics(void)",
             "static void recovery_service_cdc(void)",
         )
@@ -62,7 +63,7 @@ class RecoveryModePolicyTests(unittest.TestCase):
         gesture = body(
             STARTUP,
             "static startup_boot_gesture_t startup_recovery_gesture(void)",
-            "static void recovery_stop",
+            "static bool nvs_recovery_required",
         )
         startup = STARTUP[STARTUP.index("void app_startup_run(void)") :]
         safe_gpio = startup.index("board_init_safe_gpio();")
@@ -101,12 +102,9 @@ class RecoveryModePolicyTests(unittest.TestCase):
         self.assertNotIn("switch_preferences_clear()", STARTUP)
 
     def test_recovery_skips_normal_startup_services(self) -> None:
-        recovery = body(
-            STARTUP,
-            "static void run_recovery_mode(void)",
-            "static bool nvs_recovery_required",
-        )
+        recovery = RECOVERY[RECOVERY.index("void startup_recovery_run("):]
 
+        self.assertIn("startup_recovery_run(report_startup_storage_progress);", STARTUP)
         self.assertIn("usb_device_recovery_storage_init(", recovery)
         self.assertIn("firmware_update_process_recovery(true)", recovery)
         self.assertIn("usb_device_start_recovery();", recovery)
@@ -138,8 +136,8 @@ class RecoveryModePolicyTests(unittest.TestCase):
         self.assertNotIn("create_msc_storage(", recovery_storage)
         self.assertNotIn("tinyusb_msc_new_storage_spiflash", recovery_storage)
         for forbidden in (
-            "write_info_file",
-            "write_setting_editor_file",
+            "usb_files_write_info",
+            "usb_files_write_editor",
             "config_storage_load",
             "config_storage_save",
             "esp_vfs_fat_spiflash_format_cfg_rw_wl",
@@ -177,11 +175,7 @@ class RecoveryModePolicyTests(unittest.TestCase):
         self.assertIn("pending_writes == 0U", wait)
 
     def test_recovery_waits_for_safe_eject_and_feeds_wdt(self) -> None:
-        recovery = body(
-            STARTUP,
-            "static void run_recovery_mode(void)",
-            "static bool nvs_recovery_required",
-        )
+        recovery = RECOVERY[RECOVERY.index("void startup_recovery_run("):]
         usb_start = recovery.index("usb_device_start_recovery();")
         release_wait = recovery.index("usb_device_wait_for_host_release(")
         update = recovery.index("firmware_update_process_recovery(true)")
@@ -189,17 +183,16 @@ class RecoveryModePolicyTests(unittest.TestCase):
         self.assertLess(usb_start, release_wait)
         self.assertLess(release_wait, update)
         self.assertEqual(1, recovery.count("firmware_update_process_recovery(true)"))
-        self.assertIn("RECOVERY_STORAGE_RELEASE_WAIT_MS UINT32_C(100)", STARTUP)
-        self.assertIn("feed_startup_watchdog();", recovery)
+        self.assertIn("RECOVERY_STORAGE_RELEASE_WAIT_MS UINT32_C(100)", RECOVERY)
+        self.assertIn("watchdog_service_feed(WATCHDOG_ACTOR_STARTUP)", recovery)
         self.assertGreaterEqual(recovery.count("system_io_external_power_present()"), 2)
 
     def test_recovery_power_off_uses_normal_policy_and_safe_cleanup(self) -> None:
-        recovery = body(STARTUP, "static void run_recovery_mode(void)",
-                        "static bool nvs_recovery_required")
-        cleanup = body(STARTUP, "static esp_err_t recovery_release_storage(void)",
-                       "static void run_recovery_mode(void)")
+        recovery = RECOVERY[RECOVERY.index("void startup_recovery_run("):]
+        cleanup = body(RECOVERY, "static esp_err_t recovery_release_storage(void)",
+                       "void startup_recovery_run(")
         self.assertIn("system_policy_init(&power_policy, &power_input)", recovery)
-        self.assertIn("release_count, STARTUP_POWER_SAMPLE_PERIOD_MS)", recovery)
+        self.assertIn("release_count, SYSTEM_POLICY_SAMPLE_PERIOD_MS)", recovery)
         self.assertIn("system_policy_step(&power_policy, &power_input, &power_actions)", recovery)
         self.assertIn("if (power_actions.request_power_off)", recovery)
         self.assertIn("recovery_stop(ESP_OK, NULL)", recovery)
@@ -209,10 +202,9 @@ class RecoveryModePolicyTests(unittest.TestCase):
                         cleanup.index("app_tasks_run_safe_stop();"))
 
     def test_empty_eject_cleans_up_then_continues_normal_startup(self) -> None:
-        recovery = body(STARTUP, "static void run_recovery_mode(void)",
-                        "static bool nvs_recovery_required")
+        recovery = RECOVERY[RECOVERY.index("void startup_recovery_run("):]
         empty = body(recovery, "if (ret == ESP_ERR_NOT_FOUND)",
-                     "        feed_startup_watchdog();")
+                     "        (void) watchdog_service_feed(WATCHDOG_ACTOR_STARTUP);")
         self.assertIn("recovery_release_storage();", empty)
         self.assertIn("return;", empty)
         self.assertNotIn("esp_restart", empty)

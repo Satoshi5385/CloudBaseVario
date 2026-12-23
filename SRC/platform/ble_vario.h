@@ -5,13 +5,12 @@
 #include <stdint.h>
 
 #include "domain/app_types.h"
+#include "domain/ble_battery.h"
 #include "domain/ble_nus_tx.h"
 #include "domain/lk8ex1.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-
-#define BLE_VARIO_BATTERY_LEVEL_STATUS_SIZE 3U
 
 typedef struct {
     uint32_t sentence_count;
@@ -85,14 +84,6 @@ bool ble_vario_can_notify(void);
  * @return true for 500 ms after a successful notification while subscribed.
  */
 bool ble_vario_notify_active(void);
-
-/** Convert a valid battery voltage to a 0-100% level using 3.0-4.1 V endpoints. */
-uint8_t ble_vario_battery_level_from_voltage(float battery_voltage_v);
-
-/** Format the three-byte Battery Level Status value defined by GSS. */
-void ble_vario_format_battery_level_status(
-    bool external_power_present,
-    uint8_t status[BLE_VARIO_BATTERY_LEVEL_STATUS_SIZE]);
 
 /** Update Battery Service values from the latest system snapshot. */
 void ble_vario_update_battery(const system_snapshot_t *system);

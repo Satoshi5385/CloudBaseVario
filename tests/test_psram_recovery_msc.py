@@ -5,7 +5,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 USB = (ROOT / "SRC/platform/usb_device_service.c").read_text(encoding="utf-8")
 UPDATE = (ROOT / "SRC/platform/firmware_update.c").read_text(encoding="utf-8")
-STARTUP = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
+STARTUP = (ROOT / "SRC/app/startup_recovery.c").read_text(encoding="utf-8")
 MSC = (ROOT / "components/esp_tinyusb/tinyusb_msc.c").read_text(
     encoding="utf-8"
 )
@@ -77,7 +77,7 @@ class PsramRecoveryMscTests(unittest.TestCase):
         self.assertIn("write_recovery_init_failure_status(ret)", recovery)
 
     def test_vbus_loss_stops_io_then_zeroes_and_frees_disk(self) -> None:
-        stop = body(STARTUP, "static esp_err_t recovery_release_storage(", "static void run_recovery_mode(")
+        stop = body(STARTUP, "static esp_err_t recovery_release_storage(", "void startup_recovery_run(")
         deinit = body(
             USB,
             "esp_err_t usb_device_recovery_storage_deinit(",

@@ -221,7 +221,7 @@ static bool usb_device_vbus_present(void) { return vbus_present; }
 static bool usb_device_recovery_storage_ready(void) { return config_ready; }
 struct stat { unsigned st_mode; };
 #define S_ISREG(mode) ((mode) == 1U)
-static void make_path_at(const char *mount_path, const char *name,
+static void firmware_file_path(const char *mount_path, const char *name,
                          char *path, size_t capacity) {
     (void) snprintf(path, capacity, "%s/%s", mount_path, name);
 }

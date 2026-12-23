@@ -777,9 +777,13 @@ typedef struct {
 | `domain` | `system_policy` | debounce、SW1～SW3操作、通知要求、電源OFF判定 |
 | `domain` | `lk8ex1` | 送信値選択、ASCII整形、checksum |
 | `domain` | `battery_level` | Battery ServiceとLK8EX1で共用する電圧から容量%への換算 |
+| `domain` | `ble_battery` | 電池表示値の検証とBattery Serviceの通知データ生成 |
 | `domain` | `usb_storage_policy` | APP/HOST所有権とmount・公開可否の状態遷移 |
+| `platform` | `ble_tx_power` | BLE送信電力の変換と既定値・広告・接続への適用 |
 | `platform` | `ble_vario` | NimBLE NUS、接続、GATT、fragment、Notify |
+| `platform` | `usb_generated_files` | 通常・復旧用INFO.TXT、設定エディター、クラッシュ情報の生成 |
 | `platform` | `usb_device_service` | TinyUSB CDC + MSC transport、self-powered VBUS、接続診断 |
+| `platform` | `firmware_files` | 更新ファイルの存在確認、同期書込み、移動、削除 |
 | `platform` | `firmware_update` | `UPDATE.BIN`検証、dual-OTA書込み、状態ファイル、初回boot確認とrollback |
 | `platform` | `config_json` | version 1 JSON codecと厳格validation |
 | `platform` | `config_storage` | wear levelling対応FAT、atomic保存、backup復旧 |
@@ -789,6 +793,7 @@ typedef struct {
 | `domain` | `audio_controls` | 音量・沈下音の設定とスイッチ操作の優先順位、通知音のアンプモード |
 | `domain` | `app_config` | 既定値、値域検証、実行時設定 |
 | `app` | `main` / `startup` | 薄いESP-IDF入口と段階化した起動コーディネート |
+| `app` | `startup_recovery` | リカバリー起動時のCDC診断、MSC公開、更新処理と終了制御 |
 | `app` | `app_tasks` | task生成、core・priority・stack・ACK、起動状態管理 |
 | `app` | `app_workers` | 共通の停止・監視・診断処理とタスクの公開API |
 | `app` | `sensor_worker` | センサー取得、校正、推定結果と診断の公開 |
