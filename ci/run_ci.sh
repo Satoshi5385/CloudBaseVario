@@ -105,6 +105,10 @@ run_host_c_tests() (
         -I SRC tests/test_console_line_reader.c SRC/domain/console_line_reader.c
     compile_and_run test_system_policy \
         -I SRC tests/test_system_policy.c SRC/domain/system_policy.c SRC/domain/shutdown_policy.c
+    compile_and_run test_app_power \
+        -I tests/shutdown_stubs -I tests/host_stubs -I SRC \
+        tests/test_app_power.c SRC/platform/app_power.c
+    "${test_bin_dir}/test_app_power" early
     compile_and_run test_shutdown_service \
         -I tests/shutdown_stubs -I tests/host_stubs -I SRC \
         tests/test_shutdown_service.c SRC/app/shutdown_service.c SRC/domain/shutdown_policy.c

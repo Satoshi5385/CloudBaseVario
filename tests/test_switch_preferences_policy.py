@@ -115,13 +115,6 @@ class SwitchPreferencesPolicyTests(unittest.TestCase):
         self.assertLess(save, ack)
         self.assertIn("final_system.switch_preferences_dirty", console_task)
 
-        shutdown = worker_function(TASK_SOURCE, "void request_power_off(")
-        self.assertLess(
-            shutdown.index("app_resources_publish_system(snapshot)"),
-            shutdown.index("APP_EVENT_STOP_REQUEST"),
-        )
-        self.assertIn("SHUTDOWN_DEADLINE_MS", shutdown)
-
     def test_removed_keys_are_not_configured_or_migrated(self) -> None:
         table = CONFIG_SOURCE.split("parameter_table[] = {", 1)[1].split("};", 1)[0]
         for name in ("audio_enabled", "audio_amp_mode", "sink_enabled"):

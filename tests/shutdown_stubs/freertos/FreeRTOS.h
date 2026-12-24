@@ -1,4 +1,5 @@
 #pragma once
+#include <assert.h>
 #include <stdint.h>
 #include <stddef.h>
 #define pdTRUE 1
@@ -32,3 +33,7 @@ typedef int StaticSemaphore_t;
 #define BIT21 (1U << 21)
 #define BIT22 (1U << 22)
 #define BIT23 (1U << 23)
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(lock) do { assert(*(lock) == 0); *(lock) = 1; } while (0)
+#define portEXIT_CRITICAL(lock) do { assert(*(lock) == 1); *(lock) = 0; } while (0)

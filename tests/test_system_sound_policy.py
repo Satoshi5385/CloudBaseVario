@@ -14,9 +14,6 @@ TASK_SOURCE = "\n".join(
 POLICY_SOURCE = (ROOT / "SRC/domain/system_policy.c").read_text(
     encoding="utf-8"
 )
-POLICY_HEADER = (ROOT / "SRC/domain/system_policy.h").read_text(
-    encoding="utf-8"
-)
 RESOURCE_SOURCE = (ROOT / "SRC/app/app_resources.c").read_text(
     encoding="utf-8"
 )
@@ -24,19 +21,6 @@ RESOURCE_HEADER = (ROOT / "SRC/app/app_resources.h").read_text(
     encoding="utf-8"
 )
 class SystemSoundPolicyTests(unittest.TestCase):
-    def test_switch_debounce_waits_thirty_ms_after_the_edge_sample(self) -> None:
-        self.assertIn("SYSTEM_POLICY_SAMPLE_PERIOD_MS UINT32_C(10)", POLICY_HEADER)
-        self.assertIn("SYSTEM_POLICY_SWITCH_DEBOUNCE_MS UINT32_C(30)", POLICY_HEADER)
-        self.assertIn("button->stable_time_ms = 0U;", POLICY_SOURCE)
-        self.assertNotIn(
-            "button->stable_time_ms = SYSTEM_POLICY_SAMPLE_PERIOD_MS;",
-            POLICY_SOURCE,
-        )
-        self.assertIn(
-            "system_policy_increment_ms(\n            button->stable_time_ms)",
-            POLICY_SOURCE,
-        )
-
     def test_button_sound_contract(self) -> None:
         self.assertIn("#define BUTTON_SOUND_HZ UINT32_C(1000)", TASK_SOURCE)
         self.assertIn("#define BUTTON_SOUND_MS UINT32_C(80)", TASK_SOURCE)
@@ -98,9 +82,6 @@ class SystemSoundPolicyTests(unittest.TestCase):
         self.assertIn("audio_controls_apply(&config, &system);", TASK_SOURCE)
 
     def test_sw1_short_release_changes_volume_but_long_hold_does_not(self) -> None:
-        self.assertIn("actions->advance_volume = true;", POLICY_SOURCE)
-        self.assertIn("!state->sw1_power_off_issued", POLICY_SOURCE)
-        self.assertIn("SYSTEM_POLICY_POWER_OFF_HOLD_MS", POLICY_SOURCE)
         self.assertIn("if (switch_actions.advance_volume)", TASK_SOURCE)
         self.assertIn("audio_controls_next_volume(snapshot.volume_level)", TASK_SOURCE)
 

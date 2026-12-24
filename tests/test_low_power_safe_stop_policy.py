@@ -22,7 +22,6 @@ TINYUSB_MSC = (ROOT / "components/esp_tinyusb/tinyusb_msc.c").read_text(
 TINYUSB_CONSOLE = (ROOT / "components/esp_tinyusb/tinyusb_console.c").read_text(
     encoding="utf-8"
 )
-POWER = (ROOT / "SRC/platform/app_power.c").read_text(encoding="utf-8")
 WAKE = (ROOT / "SRC/platform/safe_stop_wake.c").read_text(encoding="utf-8")
 
 
@@ -82,17 +81,6 @@ class LowPowerSafeStopPolicyTests(unittest.TestCase):
         self.assertIn("run_safe_stop_polling_fallback", safe_stop)
         self.assertIn("gpio_wakeup_enable(PIN_SW_1, trigger)", WAKE)
         self.assertIn("esp_sleep_enable_gpio_wakeup()", WAKE)
-
-    def test_pm_supports_early_safe_stop_and_interaction_lock(self) -> None:
-        prepare = POWER[
-            POWER.index("esp_err_t app_power_prepare_safe_stop") :
-            POWER.index("void app_power_get_diagnostics")
-        ]
-        self.assertIn("app_power_init(false);", prepare)
-        self.assertIn("app_power_enter_safe_stop();", prepare)
-        self.assertIn("esp_pm_lock_acquire(no_light_sleep_lock)", prepare)
-        self.assertIn("esp_pm_lock_release(no_light_sleep_lock)", prepare)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "app/app_tasks.h"
 #include "domain/system_policy.h"
 #include "esp_log.h"
 #include "esp_system.h"

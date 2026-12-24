@@ -15,9 +15,6 @@ AUDIO_OUTPUT = (ROOT / "SRC/platform/audio_output.c").read_text(
     encoding="utf-8"
 )
 DEFAULTS = (ROOT / "sdkconfig.defaults").read_text(encoding="utf-8")
-POWER = (ROOT / "SRC/platform/app_power.c").read_text(encoding="utf-8")
-
-
 def function_body(source: str, signature: str, next_signature: str) -> str:
     start = source.index(signature)
     end = source.index(next_signature, start + len(signature))
@@ -36,22 +33,10 @@ class RuntimePowerPolicyTests(unittest.TestCase):
         runtime_acquire = console.index("app_power_set_usb_power_present(true)")
         runtime_usb = console.index("usb_device_update_vbus()")
         runtime_release = console.index("app_power_set_usb_power_present(false)")
-        prepare = function_body(
-            POWER,
-            "esp_err_t app_power_prepare_safe_stop(void)",
-            "esp_err_t app_power_safe_stop_interaction_begin(void)",
-        )
-
         self.assertLess(startup_lock, workers_start)
         self.assertLess(runtime_acquire, runtime_usb)
         self.assertLess(runtime_usb, runtime_release)
         self.assertIn("if (lifecycle_ret == ESP_OK && !vbus_present)", console)
-        self.assertIn("esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, \"usb_vbus\"", POWER)
-        self.assertLess(
-            prepare.index("app_power_set_usb_power_present(false)"),
-            prepare.index("app_power_enter_safe_stop()"),
-        )
-
     def test_imu_interrupt_read_only_buffers_sample(self):
         imu_read = function_body(
             WORKERS,

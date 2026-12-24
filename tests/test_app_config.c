@@ -71,6 +71,10 @@ static void test_parameter_contract(void) {
                                "flight_gps_speed_threshold_kmh", "100"));
     assert(!app_config_set_text(&config,
                                 "flight_gps_speed_threshold_kmh", "100.1"));
+    assert(app_config_set_text(&config, "flight_gps_speed_threshold_kmh", "1"));
+    assert(!app_config_set_text(&config, "flight_gps_speed_threshold_kmh", "0.9"));
+    assert(app_config_set_text(&config, "stationary_confirm_seconds", "600"));
+    assert(!app_config_set_text(&config, "stationary_confirm_seconds", "601"));
     assert(app_config_set_text(&config, "stationary_confirm_seconds", "10"));
     assert(!app_config_set_text(&config, "stationary_confirm_seconds", "9"));
     assert(app_config_set_text(&config, "bluetooth_battery_mode", "PERCENT"));
