@@ -74,8 +74,20 @@ static void test_sw1_short_and_one_second_hold(void) {
         assert(actions.request_power_off == (hold_ms == 1000U));
         assert(!actions.advance_volume);
     }
+    // A held switch remains asserted. Storage must defer only once.
+    system_shutdown_state_t shutdown = {0};
+    assert(system_policy_shutdown_step(&shutdown, true, actions.request_power_off)
+           == SYSTEM_SHUTDOWN_DEFER);
+    for (unsigned i = 0; i < 50; ++i) {
+        actions = sample(&state, true, false, false, false);
+        assert(actions.request_power_off && !actions.advance_volume);
+        assert(system_policy_shutdown_step(&shutdown, true, actions.request_power_off)
+               == SYSTEM_SHUTDOWN_WAIT);
+    }
     actions = settle(&state, false, false, false, false);
     assert(!actions.request_power_off && !actions.advance_volume);
+    assert(system_policy_shutdown_step(&shutdown, false, actions.request_power_off)
+           == SYSTEM_SHUTDOWN_START);
     (void) settle(&state, true, false, false, false);
     assert(settle(&state, false, false, false, false).advance_volume);
 }
@@ -220,6 +232,9 @@ static void test_shutdown_deadline_policy(void) {
                INT64_C(2000001), INT64_C(1000000)) == 1001U);
     assert(system_policy_shutdown_remaining_ms(
                INT64_C(1000000), INT64_C(1000000)) == 0U);
+    assert(system_policy_shutdown_remaining_ms(15000000, 14999999) == 1U);
+    assert(system_policy_shutdown_remaining_ms(15000000, 15000001) == 0U);
+    assert(system_policy_shutdown_remaining_ms(INT64_MAX, 0) == UINT32_MAX);
     assert(!system_policy_can_start_shutdown_sound(true, 380U, 380U));
     assert(system_policy_can_start_shutdown_sound(true, 381U, 380U));
     assert(!system_policy_can_start_shutdown_sound(false, 1000U, 380U));
