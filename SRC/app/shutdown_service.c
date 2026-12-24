@@ -167,7 +167,8 @@ void request_power_off(system_snapshot_t *snapshot) {
     if (event_group != NULL) {
         (void) xEventGroupSetBits(event_group, APP_EVENT_SYSTEM_ACK);
     }
-    if (cleanup_complete && !sleep_blocked && hold_result == ESP_OK) {
+    if (shutdown_policy_can_sleep(cleanup_complete, sleep_blocked, hold_result == ESP_OK,
+                                  shutdown_deadline_us, esp_timer_get_time())) {
         esp_err_t power_ret = app_power_prepare_safe_stop();
 
         if (power_ret != ESP_OK) {

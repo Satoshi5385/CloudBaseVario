@@ -18,14 +18,15 @@ ESP-IDF がないホストでは、依存ロックと同じ [espressif/cjson 1.7
 configure → host-c → firmware → configuration の順に確認する。
 ホストでの成功だけでは実機の割り込みタイミング、タスク競合、消費電流は保証できない。
 
-## Phase 6 時点のテスト構成
+## Phase 7 時点のテスト構成
 
-下表では test_ と拡張子を省略する。host-c が33本を直接ビルドする。
+下表では test_ と拡張子を省略する。host-c が36本を直接ビルドする。
 Python の unittest は40ファイルで、下記の別途ビルドする C テストも含む。
 
 | 分野 | host-c の実行対象 | 保護する振る舞い |
 |---|---|---|
 | 電源・操作 | system_policy, motion_policy, auto_power_off, battery_level, switch_check, switch_check_service | デバウンス、長押し、給電・静止時間、低電圧、点検後の復元 |
+| 終了処理 | shutdown_policy, shutdown_service, app_power | 要求保留、期限、終了音、ストレージ解放、電源保持と電源管理ロック |
 | 計測 | vario_estimator, flight_state, imu_motion, imu_sample_buffer, imu_calibration_controller | 連続100件、時刻異常、気圧単独への復帰、飛行・静止判定、校正 |
 | 音声・入力 | audio_controls, vario_audio, audio_simulation, console_line_reader | 発音遷移、シミュレーション期限、行長、切断と不正入力後の復帰 |
 | 設定 | app_config, config_json | 値域・相互制約、失敗時の値保持、共有範囲、欠損・重複時の扱い |
@@ -43,7 +44,7 @@ Python の unittest は40ファイルで、下記の別途ビルドする C テ�
 - vario_estimator_quality_policy の Python 再計算とヘッダの文字列検査は廃止。vario_estimator で仕様書の参照値、診断値、異常後の復帰を実装に対して確認する。
 
 motion_policy は設定変更・欠測時のリセット、GPS受信間隔と鮮度の境界、外部給電・MSC利用中の自動停止抑止を検証する。
-system_policy は停止要求を保留し、ストレージ解放時に受理する動作も検証する。
+shutdown_policy はMSC使用中の要求を保持し、解放後に一度だけ受理する。app_power は通常起動と初期化前の早期停止を別プロセスで検証する。
 audio_controls は音量の循環、消音時の通知音、設定とスイッチ操作の優先順位を検証する。
 
 ### ワーカー分割後に残る静的検査
@@ -57,5 +58,13 @@ Phase 3 で次の19ファイルの参照先を各機能の実装に合わせた�
 | 音声と操作 | stationary_audio_config, switch_preferences_policy, system_sound_policy | 静止時の消音、設定復元、通知の割り込み・停止 |
 | USB・復旧 | psram_recovery_msc, usb_startup_policy, crash_dump_policy, firmware_version_policy, watchdog_policy | マウント状態、診断出力、監視開始と解除、異常時の復旧先 |
 
-SW1 の電源OFF要求は1秒到達時に検証する。現実装は押し続ける間も要求を返す。
-単発通知に限定するかは仕様確認が必要で、停止処理の多重実行有無は呼び出し側で別途検証する。
+### Phase 7 終了処理の確認
+
+SW1は1秒到達後も押し続ける間は要求を返す。停止処理は1回だけ開始する。shutdown_service は製品モジュールをリンクし、模擬時計とFreeRTOSのスタブでACKなし、終了音の中断、USB・SD失敗、処理遅延、電源保持解除失敗を検証する。ホスト試験では実際の割り込み遅延やタスク競合を再現しない。
+
+実機での確認項目
+
+- SW1長押し、低電圧、自動停止の各経路で、MSC書き込み中は要求を保持し、完了後に一度だけ終了を開始する。
+- 終了開始から電源保持端子のLowまでを計測する。通常時は終了音とUSB・SD解放を確認し、ACK欠落、USB制御ロック待ち、SD解放遅延時は15秒期限で解除されることとWatchdogリセットがないことを確認する。
+- USB給電を継続し、失敗時のLight-sleep禁止、正常時の消費電流、SW1解放後の再長押しでの復帰を確認する。遅れて完了したI/Oが電源保持に干渉しないことも確認する。
+- BLE接続・通知中の終了で新規通知が止まり、切断・再起動後に再接続できることを確認する。終了時のスタック余裕と通常動作中の空き内部RAMも測定する。

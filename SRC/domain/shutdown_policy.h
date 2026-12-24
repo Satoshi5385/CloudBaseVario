@@ -29,3 +29,7 @@ typedef enum {
 /** Latch until storage is idle and start shutdown at most once per boot. */
 system_shutdown_action_t system_policy_shutdown_step(system_shutdown_state_t *state,
                                                     bool storage_active, bool requested);
+
+/** Permit sleep only after a complete, timely stop and successful hold release. */
+bool shutdown_policy_can_sleep(bool cleanup_complete, bool sleep_blocked,
+                               bool hold_released, int64_t deadline_us, int64_t now_us);

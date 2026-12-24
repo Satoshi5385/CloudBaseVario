@@ -37,3 +37,8 @@ system_shutdown_action_t system_policy_shutdown_step(system_shutdown_state_t *st
     state->pending = true;
     return SYSTEM_SHUTDOWN_DEFER;
 }
+
+bool shutdown_policy_can_sleep(bool cleanup_complete, bool sleep_blocked,
+                               bool hold_released, int64_t deadline_us, int64_t now_us) {
+    return cleanup_complete && !sleep_blocked && hold_released && now_us < deadline_us;
+}

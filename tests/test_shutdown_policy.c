@@ -37,11 +37,16 @@ static void test_low_voltage_latch(void) {
         battery_power_shutdown_required(false, true, 3.1f)) == SYSTEM_SHUTDOWN_DEFER);
     assert(system_policy_shutdown_step(&state, true,
         battery_power_shutdown_required(true, true, 3.9f)) == SYSTEM_SHUTDOWN_WAIT);
-    assert(system_policy_shutdown_step(&state, false, true) == SYSTEM_SHUTDOWN_START);
+    assert(system_policy_shutdown_step(&state, false, false) == SYSTEM_SHUTDOWN_START);
     assert(system_policy_shutdown_step(&state, false, true) == SYSTEM_SHUTDOWN_IDLE);
 }
 
 int main(void) {
+    assert(shutdown_policy_can_sleep(true, false, true, 1000, 999));
+    assert(!shutdown_policy_can_sleep(true, false, true, 1000, 1000));
+    assert(!shutdown_policy_can_sleep(false, false, true, 1000, 999));
+    assert(!shutdown_policy_can_sleep(true, true, true, 1000, 999));
+    assert(!shutdown_policy_can_sleep(true, false, false, 1000, 999));
     test_shutdown_deadline_policy();
     test_deferred_shutdown();
     test_low_voltage_latch();
