@@ -645,23 +645,33 @@ esp_err_t ble_vario_apply_tx_power(app_bluetooth_tx_power_t tx_power) {
     return first_error;
 }
 
-void ble_vario_begin_shutdown(void) {
-    uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
-    int rc = 0;
-
+void ble_vario_gate_tx(void) {
     portENTER_CRITICAL(&ble_state_lock);
     if (!nimble_initialized) {
         portEXIT_CRITICAL(&ble_state_lock);
         return;
     }
     stop_requested = true;
-    handle = physical_connection_handle;
     notification_subscribed = false;
     advance_link_generation();
     last_notify_success_us = 0;
     if (tx_wakeup_task != NULL) {
         xTaskNotifyGive(tx_wakeup_task);
     }
+    portEXIT_CRITICAL(&ble_state_lock);
+}
+
+void ble_vario_begin_shutdown(void) {
+    uint16_t handle;
+    int rc;
+
+    ble_vario_gate_tx();
+    portENTER_CRITICAL(&ble_state_lock);
+    if (!nimble_initialized) {
+        portEXIT_CRITICAL(&ble_state_lock);
+        return;
+    }
+    handle = physical_connection_handle;
     portEXIT_CRITICAL(&ble_state_lock);
 
     rc = ble_gap_adv_stop();

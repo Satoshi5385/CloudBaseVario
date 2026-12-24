@@ -617,7 +617,8 @@ SW3単独の起動操作では設定FATをformatせず、`switch_pref/state`も�
 | `nimble_host` | core0固定 | `configMAX_PRIORITIES - 4` | `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE`（現在4096 byte） | NimBLE Host event queue、GAP、GATT。BLE初期化成功時にESP-IDFが生成 |
 | `sensor_task` | core0固定 | 20 | 8192 byte | I2C所有、BMP581取得、HXY IMUの割り込み駆動取得・姿勢推定、0.5秒EMA活動量、気圧単独／IMU融合フィルタ、結果配信 |
 | `audio_task` | core0固定 | 18 | 4096 byte | 最新昇降率の状態判定、LEDC、PAM8904E制御 |
-| `system_task` | core0固定 | 12 | 8192 byte | スイッチ、LED、ADC、外部電源、飛行・静止判定、電源OFF処理。電源OFF時の設定ファイル同期を含む |
+| `system_task` | core0固定 | 12 | 8192 byte | スイッチ、LED、ADC、外部電源、飛行・静止判定、電源OFF処理と15秒期限の監視 |
+| `shutdown_io` | core0固定 | 1 | 8192 byte（静的確保） | 通常終了時に1回だけ起動し、USB停止（設定ファイル同期を含む）、SD解放の順に実行 |
 | `ble_tx_task` | core0固定 | 8 | 6144 byte | LK8EX1生成とNimBLE Notify要求 |
 | `gps_task` | core0固定 | 7 | 6144 byte | L96 UART受信、NMEA解析、GPS snapshot更新。GPS搭載boardだけで生成 |
 | `TinyUSB` | core0固定 | 6 | 8192 byte | USB OTG device、CDC + MSC class処理。安定VBUS検出中だけ生成 |
@@ -628,6 +629,8 @@ SW3単独の起動操作では設定FATをformatせず、`switch_pref/state`も�
 | `main` | core0固定 | 1 | `CONFIG_ESP_MAIN_TASK_STACK_SIZE`（設定値12288 byte） | `app_main`による起動、リカバリー、OTA適用、worker開始。起動処理完了後にESP-IDFが削除 |
 | `ota_led` | core0固定 | 1 | 2048 byte | OTA適用中の黄LED 100 ms点滅。更新時だけ生成して停止時に自己削除 |
 | `normal_ota` | core0固定 | 4 | 8192 byte | MSC取り外し後の通常OTA適用。対象ファイルがある場合だけ生成 |
+
+通常終了時の `system_task` は最終状態を公開して停止を要求し、BLE送信を禁止する。NimBLE停止はBLEワーカーが担当する。停止ACKと終了音を待った後、残り時間があれば `shutdown_io` を起動する。MSC制御mutexの取得待ちには残り時間を使う。各待機中は最大250 msごとにWatchdogを更新し、期限に達したら終了音を中断し、I/Oの完了を待たずに電源保持を解除する。同期用セマフォとタスク領域は静的に確保する。期限後にSDK呼び出しが戻っても、処理中のタスクを強制削除せず、次のSD解放は開始しない。電源保持とLight-sleepの制御は `system_task` だけが行い、タスク生成失敗、期限到達、停止失敗時はLight-sleepを許可しない。この期限はMSC書き込み中の要求保留時間を含まない。
 
 優先度は `configMAX_PRIORITIES >= 25` を前提とする。`affinityなし`のtaskも本番ビルドではcore0で実行する。アプリケーションとTinyUSBコンポーネントが`xTaskCreate()`または`xTaskCreatePinnedToCore()`へ渡すstackサイズはbyte単位であり、ESP-IDF内部taskの実確保量にはライブラリ側の補正が加わる場合がある。`startup_prep`を生成できない場合は`main`で同じ処理を同期実行し、`ota_led`を生成できない場合は点滅なしで更新を継続する。`ota_confirm`を生成できない場合はrollbackを要求する。
 
@@ -774,12 +777,15 @@ typedef struct {
 | `domain` | `flight_state` | バリオ統合高度幅・GPS速度による`UNKNOWN`／`STATIONARY`／`FLYING`判定と飛行証拠bit |
 | `domain` | `auto_power_off` | `STATIONARY`の実継続時間による1回限りの自動電源OFF判定 |
 | `platform` | `audio_output` | ESP-IDF LEDCとPAM8904E GPIO制御 |
-| `domain` | `system_policy` | debounce、SW1～SW3操作、通知要求、電源OFF判定 |
+| `domain` | `system_policy` | debounce、SW1～SW3操作、通知要求、電源OFF要求の生成 |
+| `domain` | `shutdown_policy` | 停止要求の保留・一度限りの受理、残り時間、終了音とLight-sleepの可否 |
 | `domain` | `lk8ex1` | 送信値選択、ASCII整形、checksum |
 | `domain` | `battery_level` | Battery ServiceとLK8EX1で共用する電圧から容量%への換算 |
 | `domain` | `ble_battery` | 電池表示値の検証とBattery Serviceの通知データ生成 |
 | `domain` | `usb_storage_policy` | APP/HOST所有権とmount・公開可否の状態遷移 |
 | `platform` | `ble_tx_power` | BLE送信電力の変換と既定値・広告・接続への適用 |
+| `platform` | `ble_pairing` | NimBLEの接続・ボンド管理と端末名取得 |
+| `platform` | `ble_pairing_storage` | 所有端末・端末名・解除予約のNVS保存とUSB向けJSON公開 |
 | `platform` | `ble_vario` | NimBLE NUS、接続、GATT、fragment、Notify |
 | `platform` | `usb_generated_files` | 通常・復旧用INFO.TXT、設定エディター、クラッシュ情報の生成 |
 | `platform` | `usb_device_service` | TinyUSB CDC + MSC transport、self-powered VBUS、接続診断 |
@@ -799,7 +805,8 @@ typedef struct {
 | `app` | `sensor_worker` | センサー取得、校正、推定結果と診断の公開 |
 | `app` | `audio_worker` | バリオ音・通知音・起動音・停止音の制御 |
 | `app` | `system_worker` | スイッチ、電池、飛行状態と停止要求の調停 |
-| `app` | `safe_stop_service` | 停止シーケンス、安全停止、致命的障害時の待機 |
+| `app` | `shutdown_service` | 通常終了の制御、ストレージ解放、期限監視と電源保持解除 |
+| `app` | `safe_stop_service` | 早期停止、安全停止中の待機と再起動、致命的障害時の待機 |
 | `app` | `console_worker` / `console_diagnostics` | USB CDCコマンド、モニター送信、診断表示 |
 | `app` | `ble_tx_worker` | BLE送信workerと停止ACK |
 | `app` | `app_events` / `app_resources` | Event Group定義と共有resource |

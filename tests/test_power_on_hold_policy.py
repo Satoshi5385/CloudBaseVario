@@ -1,6 +1,8 @@
 import unittest
 from pathlib import Path
 
+from tests.worker_source import worker_function
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_SOURCE = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
@@ -194,10 +196,7 @@ class PowerOnHoldPolicyTests(unittest.TestCase):
     def test_rejected_startup_releases_hold_into_safe_stop(self) -> None:
         self.assertIn("void app_tasks_run_safe_stop(void);", TASK_HEADER)
         self.assertIn("app_tasks_run_safe_stop();", MAIN_SOURCE)
-        safe_stop = TASK_SOURCE[
-            TASK_SOURCE.index("void app_workers_run_safe_stop(void)") :
-            TASK_SOURCE.index("void request_power_off", TASK_SOURCE.index("void app_workers_run_safe_stop(void)"))
-        ]
+        safe_stop = worker_function(TASK_SOURCE, "void app_workers_run_safe_stop(void)")
         self.assertIn("board_set_safe_indicators();", safe_stop)
         self.assertIn("board_set_power_hold(false)", safe_stop)
         self.assertIn(

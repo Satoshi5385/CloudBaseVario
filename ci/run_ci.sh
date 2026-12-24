@@ -104,7 +104,16 @@ run_host_c_tests() (
     compile_and_run test_console_line_reader \
         -I SRC tests/test_console_line_reader.c SRC/domain/console_line_reader.c
     compile_and_run test_system_policy \
-        -I SRC tests/test_system_policy.c SRC/domain/system_policy.c
+        -I SRC tests/test_system_policy.c SRC/domain/system_policy.c SRC/domain/shutdown_policy.c
+    compile_and_run test_app_power \
+        -I tests/shutdown_stubs -I tests/host_stubs -I SRC \
+        tests/test_app_power.c SRC/platform/app_power.c
+    "${test_bin_dir}/test_app_power" early
+    compile_and_run test_shutdown_service \
+        -I tests/shutdown_stubs -I tests/host_stubs -I SRC \
+        tests/test_shutdown_service.c SRC/app/shutdown_service.c SRC/domain/shutdown_policy.c
+    compile_and_run test_shutdown_policy \
+        -I SRC tests/test_shutdown_policy.c SRC/domain/shutdown_policy.c SRC/domain/battery_level.c -lm
     compile_and_run test_switch_check \
         -I SRC tests/test_switch_check.c SRC/domain/switch_check.c SRC/domain/system_policy.c
     compile_and_run test_switch_check_service \
@@ -140,6 +149,10 @@ run_host_c_tests() (
         echo "Run the ESP-IDF configure stage or set CJSON_DIR to the cJSON source directory." >&2
         return 1
     fi
+    compile_and_run test_ble_pairing_storage \
+        -I tests/ble_stubs -I tests/host_stubs -I SRC -I "$cjson_dir" \
+        tests/test_ble_pairing_storage.c SRC/platform/ble_pairing_storage.c \
+        "$cjson_dir/cJSON.c" -lm
     compile_and_run test_config_json \
         -I tests/host_stubs -I SRC \
         -I "$cjson_dir" \

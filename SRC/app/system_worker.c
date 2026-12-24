@@ -10,6 +10,7 @@
 #include "domain/audio_controls.h"
 #include "domain/battery_level.h"
 #include "domain/motion_policy.h"
+#include "domain/shutdown_policy.h"
 #include "domain/system_policy.h"
 #include "esp_log.h"
 #include "esp_timer.h"

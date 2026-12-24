@@ -1357,6 +1357,10 @@ esp_err_t usb_device_update_vbus(void) {
 }
 
 esp_err_t usb_device_stop(void) {
+    return usb_device_stop_before(INT64_MAX);
+}
+
+esp_err_t usb_device_stop_before(int64_t deadline_us) {
     usb_storage_owner_t owner;
     bool driver_ready;
     bool cdc_ready;
@@ -1375,8 +1379,20 @@ esp_err_t usb_device_stop(void) {
         }
         return ESP_OK;
     }
-    if (xSemaphoreTake(msc_policy_mutex, portMAX_DELAY) != pdTRUE) {
-        return ESP_ERR_INVALID_STATE;
+    TickType_t wait = portMAX_DELAY;
+    if (deadline_us != INT64_MAX) {
+        int64_t now_us = esp_timer_get_time();
+        if (now_us >= deadline_us) {
+            return ESP_ERR_TIMEOUT;
+        }
+        wait = pdMS_TO_TICKS((deadline_us - now_us) / INT64_C(1000));
+    }
+    if (xSemaphoreTake(msc_policy_mutex, wait) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (esp_timer_get_time() >= deadline_us) {
+        (void) xSemaphoreGive(msc_policy_mutex);
+        return ESP_ERR_TIMEOUT;
     }
 
     portENTER_CRITICAL(&state_lock);

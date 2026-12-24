@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import posixpath
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -136,7 +137,7 @@ def _for_update_lines(sanitized: str) -> set[int]:
     return allowed_lines
 
 
-def _audit_file(path: Path) -> list[Violation]:
+def _audit_file(path: Path, source_root: Path) -> list[Violation]:
     source = path.read_text(encoding="utf-8")
     sanitized = sanitize_c_source(source)
     source_lines = source.splitlines()
@@ -198,24 +199,25 @@ def _audit_file(path: Path) -> list[Violation]:
                     Violation(path, line_number, "public function lacks Doxygen comment")
                 )
 
-    relative_parts = path.parts
-    in_domain = "domain" in relative_parts
-    in_platform = "platform" in relative_parts
+    relative = path.relative_to(source_root)
+    layer = relative.parts[0]
     for line_number, line in enumerate(source_lines, 1):
         include_match = INCLUDE_PATTERN.match(line)
-        if include_match is None:
+        if include_match is None or not sanitized_lines[line_number - 1].lstrip().startswith("#"):
             continue
         include = include_match.group(1)
-        if in_domain and (
-            include.startswith(("app/", "platform/"))
-            or include.startswith(
-                ("driver/", "esp_", "freertos/", "nvs", "soc/", "hal/")
-            )
+        # SRC is on the include path. Resolve parent references from the including file.
+        target = posixpath.normpath(include)
+        if target.startswith("../"):
+            target = posixpath.normpath(posixpath.join(relative.parent.as_posix(), target))
+        if layer == "domain" and target.startswith(
+            ("app/", "platform/", "driver/", "esp_", "freertos/", "nvs", "soc/", "hal/",
+             "host/", "nimble/", "esp32s3/", "sdkconfig.h")
         ):
             violations.append(
                 Violation(path, line_number, f"domain depends on {include}")
             )
-        if in_platform and include.startswith("app/"):
+        if layer == "platform" and target.startswith("app/"):
             violations.append(
                 Violation(path, line_number, f"platform depends on {include}")
             )
@@ -226,7 +228,7 @@ def _audit_file(path: Path) -> list[Violation]:
 def audit_source_tree(source_root: Path) -> list[Violation]:
     violations: list[Violation] = []
     for path in sorted((*source_root.rglob("*.c"), *source_root.rglob("*.h"))):
-        violations.extend(_audit_file(path))
+        violations.extend(_audit_file(path, source_root))
     return violations
 
 

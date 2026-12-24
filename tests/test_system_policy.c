@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "domain/shutdown_policy.h"
 #include "domain/system_policy.h"
 
 static system_policy_actions_t sample(system_policy_state_t *state,
@@ -74,8 +75,20 @@ static void test_sw1_short_and_one_second_hold(void) {
         assert(actions.request_power_off == (hold_ms == 1000U));
         assert(!actions.advance_volume);
     }
+    // A held switch remains asserted. Storage must defer only once.
+    system_shutdown_state_t shutdown = {0};
+    assert(system_policy_shutdown_step(&shutdown, true, actions.request_power_off)
+           == SYSTEM_SHUTDOWN_DEFER);
+    for (unsigned i = 0; i < 50; ++i) {
+        actions = sample(&state, true, false, false, false);
+        assert(actions.request_power_off && !actions.advance_volume);
+        assert(system_policy_shutdown_step(&shutdown, true, actions.request_power_off)
+               == SYSTEM_SHUTDOWN_WAIT);
+    }
     actions = settle(&state, false, false, false, false);
     assert(!actions.request_power_off && !actions.advance_volume);
+    assert(system_policy_shutdown_step(&shutdown, false, actions.request_power_off)
+           == SYSTEM_SHUTDOWN_START);
     (void) settle(&state, true, false, false, false);
     assert(settle(&state, false, false, false, false).advance_volume);
 }
@@ -215,14 +228,7 @@ static void test_led_priority_table(void) {
     }
 }
 
-static void test_shutdown_deadline_policy(void) {
-    assert(system_policy_shutdown_remaining_ms(
-               INT64_C(2000001), INT64_C(1000000)) == 1001U);
-    assert(system_policy_shutdown_remaining_ms(
-               INT64_C(1000000), INT64_C(1000000)) == 0U);
-    assert(!system_policy_can_start_shutdown_sound(true, 380U, 380U));
-    assert(system_policy_can_start_shutdown_sound(true, 381U, 380U));
-    assert(!system_policy_can_start_shutdown_sound(false, 1000U, 380U));
+static void test_power_brightness(void) {
     assert(system_policy_power_on_brightness(1000U, 2000U) == 50U);
     assert(system_policy_power_off_brightness(
                SYSTEM_POLICY_POWER_OFF_HOLD_MS / 2U) == 50U);
@@ -230,27 +236,14 @@ static void test_shutdown_deadline_policy(void) {
                SYSTEM_POLICY_POWER_OFF_HOLD_MS) == 0U);
 }
 
-static void test_deferred_shutdown(void) {
-    system_shutdown_state_t state = {0};
-
-    assert(system_policy_shutdown_step(&state, true, false) == SYSTEM_SHUTDOWN_IDLE);
-    assert(system_policy_shutdown_step(&state, true, true) == SYSTEM_SHUTDOWN_DEFER);
-    assert(system_policy_shutdown_step(&state, true, true) == SYSTEM_SHUTDOWN_WAIT);
-    assert(system_policy_shutdown_step(&state, true, false) == SYSTEM_SHUTDOWN_WAIT);
-    assert(system_policy_shutdown_step(&state, false, false) == SYSTEM_SHUTDOWN_START);
-    assert(system_policy_shutdown_step(&state, false, false) == SYSTEM_SHUTDOWN_IDLE);
-    assert(system_policy_shutdown_step(&state, false, true) == SYSTEM_SHUTDOWN_START);
-}
-
 int main(void) {
-    test_deferred_shutdown();
     test_startup_press_is_not_power_off();
     test_sw1_short_and_one_second_hold();
     test_sw1_bounce_does_not_trigger_short_press();
     test_sw2_and_sw3_actions();
     test_calibration_short_press_and_skip();
     test_led_priority_table();
-    test_shutdown_deadline_policy();
+    test_power_brightness();
     puts("system_policy tests passed");
     return 0;
 }

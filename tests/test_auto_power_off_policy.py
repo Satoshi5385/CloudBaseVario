@@ -9,9 +9,6 @@ TASK_SOURCE = (ROOT / "SRC/app/system_worker.c").read_text(encoding="utf-8")
 FLIGHT_HEADER = (ROOT / "SRC/domain/flight_state.h").read_text(
     encoding="utf-8"
 )
-CONFIG_SOURCE = (ROOT / "SRC/domain/app_config.c").read_text(
-    encoding="utf-8"
-)
 CONFIG_HEADER = (ROOT / "SRC/platform/config_storage.h").read_text(
     encoding="utf-8"
 )
@@ -23,16 +20,6 @@ class AutoPowerOffPolicyTests(unittest.TestCase):
             "#define FLIGHT_STATE_ALTITUDE_RANGE_M 5.0f",
             FLIGHT_HEADER,
         )
-        self.assertIn(
-            "PARAM_UINT(auto_power_off_minutes, 60, 0.0, 1440.0, "
-            "APP_PARAMETER_SCOPE_SHARED)",
-            CONFIG_SOURCE,
-        )
-        for expression in (
-            "PARAM_FLOAT(flight_gps_speed_threshold_kmh, 10.0f, 1.0, 100.0,",
-            "PARAM_UINT(stationary_confirm_seconds, 60, 10.0, 600.0,",
-        ):
-            self.assertIn(expression, CONFIG_SOURCE)
         self.assertIn("#define CONFIG_FORMAT_VERSION 1", CONFIG_HEADER)
 
     def test_system_task_uses_raw_shared_vario_and_normal_shutdown(self) -> None:

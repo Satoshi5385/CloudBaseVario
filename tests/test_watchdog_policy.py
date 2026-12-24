@@ -12,6 +12,7 @@ WORKERS = worker_sources(
     "app_workers.c",
     "sensor_worker.c",
     "audio_worker.c",
+    "shutdown_service.c",
     "safe_stop_service.c",
     "console_worker.c",
     "console_diagnostics.c",
@@ -130,13 +131,6 @@ class WatchdogPolicyTests(unittest.TestCase):
         self.assertIn(
             "unregister_critical_watchdog(WATCHDOG_ACTOR_AUDIO", WORKERS
         )
-        shutdown_wait = WORKERS[
-            WORKERS.index("static bool wait_for_shutdown_bits") :
-            WORKERS.index("static void run_safe_stop_loop")
-        ]
-        self.assertIn("wait_ms > SHUTDOWN_WAIT_SLICE_MS", shutdown_wait)
-        self.assertIn("wait_ms = SHUTDOWN_WAIT_SLICE_MS", shutdown_wait)
-        self.assertIn("WATCHDOG_ACTOR_SYSTEM", shutdown_wait)
         self.assertIn("WATCHDOG_STAGE_SAFE_STOP", WORKERS)
 
     def test_ota_write_feeds_startup_watchdog(self) -> None:

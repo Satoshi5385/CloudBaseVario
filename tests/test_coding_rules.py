@@ -44,6 +44,32 @@ class CodingRulesTests(unittest.TestCase):
             [(v.line, v.message) for v in violations],
         )
 
+    def test_layer_dependencies_follow_relative_paths_and_ignore_comments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "domain" / "SRC"
+            (root / "domain" / "nested").mkdir(parents=True)
+            (root / "platform").mkdir()
+            (root / "domain/nested/sample.c").write_text(
+                '/*\n#include "app/ignored.h"\n*/\n'
+                '#include "../../platform/board.h"\n'
+                '#include <host/ble_gap.h>\n'
+                '#include "../battery_level.h"\n',
+                encoding="utf-8",
+            )
+            (root / "platform/sample.c").write_text(
+                '#include "../app/startup.h"\n'
+                '#include "domain/system_policy.h"\n'
+                '#include <freertos/FreeRTOS.h>\n',
+                encoding="utf-8",
+            )
+            violations = audit_source_tree(root)
+        self.assertEqual(
+            [(4, "domain depends on ../../platform/board.h"),
+             (5, "domain depends on host/ble_gap.h"),
+             (1, "platform depends on ../app/startup.h")],
+            [(v.line, v.message) for v in violations],
+        )
+
     def test_project_owned_c_source_complies(self):
         violations = audit_source_tree(PROJECT_ROOT / "SRC")
         messages = [violation.format(PROJECT_ROOT) for violation in violations]

@@ -7,7 +7,6 @@
 #define SYSTEM_POLICY_SWITCH_DEBOUNCE_MS UINT32_C(30)
 #define SYSTEM_POLICY_POWER_OFF_HOLD_MS UINT32_C(1000)
 #define SYSTEM_POLICY_IMU_SKIP_HOLD_MS UINT32_C(3000)
-#define SYSTEM_POLICY_SHUTDOWN_DEADLINE_MS UINT32_C(15000)
 #define SYSTEM_POLICY_LOW_BATTERY_THRESHOLD_V 3.3f
 
 typedef struct {
@@ -104,27 +103,3 @@ uint32_t system_policy_power_on_brightness(uint32_t hold_ms,
                                            uint32_t required_hold_ms);
 /** Render power-off hold progress as green LED brightness. */
 uint32_t system_policy_power_off_brightness(uint32_t hold_ms);
-
-/** Saturating time remaining before the hard shutdown deadline. */
-uint32_t system_policy_shutdown_remaining_ms(int64_t deadline_us,
-                                             int64_t now_us);
-
-/** A shutdown sound starts only when workers quiesced with enough time left. */
-bool system_policy_can_start_shutdown_sound(bool workers_quiesced,
-                                            uint32_t remaining_ms,
-                                            uint32_t sound_duration_ms);
-
-typedef struct {
-    bool pending;
-} system_shutdown_state_t;
-
-typedef enum {
-    SYSTEM_SHUTDOWN_IDLE = 0,
-    SYSTEM_SHUTDOWN_DEFER,
-    SYSTEM_SHUTDOWN_WAIT,
-    SYSTEM_SHUTDOWN_START,
-} system_shutdown_action_t;
-
-/** Latch requests while storage is active and release them when application I/O resumes. */
-system_shutdown_action_t system_policy_shutdown_step(system_shutdown_state_t *state,
-                                                    bool storage_active, bool requested);
