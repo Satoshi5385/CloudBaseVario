@@ -36,6 +36,7 @@ idf_component_register(
         "domain/imu_sample_buffer.c"
         "domain/imu_motion.c"
         "domain/lk8ex1.c"
+        "domain/shutdown_policy.c"
         "domain/system_policy.c"
         "domain/switch_check.c"
         "domain/usb_storage_policy.c"

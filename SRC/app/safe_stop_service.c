@@ -5,6 +5,7 @@
 
 #include "app/app_resources.h"
 #include "app/app_tasks.h"
+#include "domain/shutdown_policy.h"
 #include "domain/system_policy.h"
 #include "esp_log.h"
 #include "esp_system.h"

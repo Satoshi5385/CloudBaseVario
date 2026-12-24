@@ -104,7 +104,9 @@ run_host_c_tests() (
     compile_and_run test_console_line_reader \
         -I SRC tests/test_console_line_reader.c SRC/domain/console_line_reader.c
     compile_and_run test_system_policy \
-        -I SRC tests/test_system_policy.c SRC/domain/system_policy.c
+        -I SRC tests/test_system_policy.c SRC/domain/system_policy.c SRC/domain/shutdown_policy.c
+    compile_and_run test_shutdown_policy \
+        -I SRC tests/test_shutdown_policy.c SRC/domain/shutdown_policy.c SRC/domain/battery_level.c -lm
     compile_and_run test_switch_check \
         -I SRC tests/test_switch_check.c SRC/domain/switch_check.c SRC/domain/system_policy.c
     compile_and_run test_switch_check_service \
