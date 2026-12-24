@@ -6,6 +6,7 @@ from tests.worker_source import worker_function, worker_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKERS = worker_sources(
+    "shutdown_service.c",
     "safe_stop_service.c",
     "console_worker.c",
 )

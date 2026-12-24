@@ -37,6 +37,8 @@ void set_lifecycle_leds(uint32_t elapsed_ms, uint32_t sw1_hold_ms,
 /** Resolve the volume override or current configuration. */
 audio_volume_level_t selected_volume_level(
     const system_snapshot_t *system);
+/** Enter the system task safe-stop loop after the power hold is released. */
+void enter_runtime_safe_stop(bool safe_sleep_enabled);
 /** Coordinate worker shutdown before releasing power hold. */
 void request_power_off(system_snapshot_t *snapshot);
 /** Read the sensor-owned startup retry counter for diagnostics. */

@@ -11,6 +11,7 @@ idf_component_register(
         "app/sensor_worker.c"
         "app/audio_worker.c"
         "app/system_worker.c"
+        "app/shutdown_service.c"
         "app/safe_stop_service.c"
         "app/console_worker.c"
         "app/console_diagnostics.c"

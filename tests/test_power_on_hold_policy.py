@@ -196,7 +196,7 @@ class PowerOnHoldPolicyTests(unittest.TestCase):
         self.assertIn("app_tasks_run_safe_stop();", MAIN_SOURCE)
         safe_stop = TASK_SOURCE[
             TASK_SOURCE.index("void app_workers_run_safe_stop(void)") :
-            TASK_SOURCE.index("void request_power_off", TASK_SOURCE.index("void app_workers_run_safe_stop(void)"))
+            TASK_SOURCE.index("void enter_runtime_safe_stop", TASK_SOURCE.index("void app_workers_run_safe_stop(void)"))
         ]
         self.assertIn("board_set_safe_indicators();", safe_stop)
         self.assertIn("board_set_power_hold(false)", safe_stop)

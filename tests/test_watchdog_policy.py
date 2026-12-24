@@ -12,6 +12,7 @@ WORKERS = worker_sources(
     "app_workers.c",
     "sensor_worker.c",
     "audio_worker.c",
+    "shutdown_service.c",
     "safe_stop_service.c",
     "console_worker.c",
     "console_diagnostics.c",

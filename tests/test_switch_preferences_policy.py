@@ -16,6 +16,7 @@ MAIN_SOURCE = (ROOT / "SRC/app/startup.c").read_text(encoding="utf-8")
 TASK_SOURCE = worker_sources(
     "system_worker.c",
     "console_worker.c",
+    "shutdown_service.c",
     "safe_stop_service.c",
 )
 CONFIG_SOURCE = (ROOT / "SRC/domain/app_config.c").read_text(encoding="utf-8")
