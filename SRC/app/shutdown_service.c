@@ -5,6 +5,7 @@
 #include "domain/shutdown_policy.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "platform/app_power.h"
 #include "platform/ble_vario.h"
@@ -51,6 +52,53 @@ static bool wait_for_shutdown_bits(EventGroupHandle_t event_group,
     }
 }
 
+/* One shutdown per boot. These objects outlive a stalled SDK call and cannot
+ * notify the GPIO wake loop or touch power hold after the deadline. */
+#define CLEANUP_STACK_BYTES 8192U
+static StaticTask_t cleanup_task;
+static StackType_t cleanup_stack[CLEANUP_STACK_BYTES / sizeof(StackType_t)];
+static StaticSemaphore_t completion_storage;
+static SemaphoreHandle_t completion;
+static int64_t cleanup_deadline_us;
+static bool cleanup_ok;
+
+static void shutdown_cleanup(void *arg) {
+    (void) arg;
+    bool ok = shutdown_remaining_ms(cleanup_deadline_us) != 0U &&
+              usb_device_stop_before(cleanup_deadline_us) == ESP_OK;
+    if (shutdown_remaining_ms(cleanup_deadline_us) == 0U ||
+        sd_card_storage_deinit() != ESP_OK) {
+        ok = false;
+    }
+    cleanup_ok = ok;
+    (void) xSemaphoreGive(completion);
+    vTaskDelete(NULL);
+}
+
+static bool finish_storage(int64_t deadline_us) {
+    cleanup_deadline_us = deadline_us;
+    completion = xSemaphoreCreateBinaryStatic(&completion_storage);
+    if (completion == NULL ||
+        xTaskCreateStaticPinnedToCore(shutdown_cleanup, "shutdown_io",
+                                      CLEANUP_STACK_BYTES, NULL, tskIDLE_PRIORITY + 1U,
+                                      cleanup_stack, &cleanup_task, 0) == NULL) {
+        return false;
+    }
+    for (;;) {
+        uint32_t wait_ms = shutdown_remaining_ms(deadline_us);
+        if (wait_ms == 0U) {
+            return false;
+        }
+        if (wait_ms > SHUTDOWN_WAIT_SLICE_MS) {
+            wait_ms = SHUTDOWN_WAIT_SLICE_MS;
+        }
+        if (xSemaphoreTake(completion, pdMS_TO_TICKS(wait_ms)) == pdTRUE) {
+            return cleanup_ok && shutdown_remaining_ms(deadline_us) != 0U;
+        }
+        feed_critical_watchdog(WATCHDOG_ACTOR_SYSTEM, true);
+    }
+}
+
 void request_power_off(system_snapshot_t *snapshot) {
     EventGroupHandle_t event_group = app_resources_event_group();
     EventBits_t wait_mask =
@@ -65,7 +113,8 @@ void request_power_off(system_snapshot_t *snapshot) {
         non_audio_wait_mask | APP_EVENT_AUDIO_QUIESCED;
     bool workers_quiesced = false;
     bool shutdown_sound_done = false;
-    bool all_workers_stopped = false;
+    bool cleanup_complete = false;
+    bool sleep_blocked = true;
     bool safe_sleep_enabled = false;
 
     watchdog_service_mark_stage(WATCHDOG_STAGE_SHUTTING_DOWN);
@@ -86,7 +135,8 @@ void request_power_off(system_snapshot_t *snapshot) {
         (void) xEventGroupSetBits(event_group, APP_EVENT_STOP_REQUEST);
     }
 
-    ble_vario_begin_shutdown();
+    // The BLE worker owns all potentially blocking GAP and host stop calls.
+    ble_vario_gate_tx();
     workers_quiesced = wait_for_shutdown_bits(
         event_group, quiesce_wait_mask, shutdown_deadline_us);
     if (system_policy_can_start_shutdown_sound(
@@ -103,36 +153,21 @@ void request_power_off(system_snapshot_t *snapshot) {
     if (!shutdown_sound_done && event_group != NULL) {
         (void) xEventGroupSetBits(event_group,
                                   APP_EVENT_SHUTDOWN_SOUND_ABORT);
+        (void) wait_for_shutdown_bits(event_group, wait_mask, shutdown_deadline_us);
     }
-    if (event_group != NULL) {
+    board_set_safe_indicators();
+    if (event_group != NULL && shutdown_remaining_ms(shutdown_deadline_us) != 0U) {
         EventBits_t bits = xEventGroupGetBits(event_group);
-
-        all_workers_stopped = (bits & wait_mask) == wait_mask;
-    } else {
-        all_workers_stopped = wait_mask == 0U;
-    }
-    if (event_group != NULL &&
-        (xEventGroupGetBits(event_group) & APP_EVENT_SAFE_SLEEP_BLOCKED) != 0U) {
-        all_workers_stopped = false;
-    }
-    if (all_workers_stopped) {
-        esp_err_t usb_ret = usb_device_stop();
-
-        if (usb_ret != ESP_OK) {
-            ESP_LOGW(TAG, "safe-stop TinyUSB shutdown failed: %s",
-                     esp_err_to_name(usb_ret));
-            all_workers_stopped = false;
+        sleep_blocked = (bits & APP_EVENT_SAFE_SLEEP_BLOCKED) != 0U;
+        if ((bits & wait_mask) == wait_mask) {
+            cleanup_complete = finish_storage(shutdown_deadline_us);
         }
     }
+    esp_err_t hold_result = board_set_power_hold(false);
     if (event_group != NULL) {
         (void) xEventGroupSetBits(event_group, APP_EVENT_SYSTEM_ACK);
     }
-    board_set_safe_indicators();
-    if (sd_card_storage_deinit() != ESP_OK) {
-        all_workers_stopped = false;
-    }
-    (void) board_set_power_hold(false);
-    if (all_workers_stopped) {
+    if (cleanup_complete && !sleep_blocked && hold_result == ESP_OK) {
         esp_err_t power_ret = app_power_prepare_safe_stop();
 
         if (power_ret != ESP_OK) {

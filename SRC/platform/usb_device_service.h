@@ -148,6 +148,9 @@ esp_err_t usb_device_update_vbus(void);
  */
 esp_err_t usb_device_stop(void);
 
+/** Limit acquisition of the MSC policy lock to the shutdown budget. */
+esp_err_t usb_device_stop_before(int64_t deadline_us);
+
 /**
  * Allow the already-enumerated composite device to expose its MSC medium.
  * Until this is called, USB attach events return the FAT volume to APP ownership

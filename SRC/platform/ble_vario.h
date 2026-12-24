@@ -58,6 +58,9 @@ esp_err_t ble_vario_init(app_bluetooth_tx_power_t tx_power);
  */
 esp_err_t ble_vario_apply_tx_power(app_bluetooth_tx_power_t tx_power);
 
+/** Block new notifications and wake the BLE worker without calling NimBLE. */
+void ble_vario_gate_tx(void);
+
 /**
  * @brief Immediately gate new BLE traffic and request advertising/disconnect stop.
  * @note This call does not wait for the NimBLE host task to terminate.

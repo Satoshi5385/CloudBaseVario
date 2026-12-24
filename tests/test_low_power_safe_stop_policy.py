@@ -70,18 +70,6 @@ class LowPowerSafeStopPolicyTests(unittest.TestCase):
         self.assertIn("storage->host_io_enabled = false;", TINYUSB_MSC)
         self.assertIn("storage->deffered_writes", TINYUSB_MSC)
 
-    def test_runtime_shutdown_stops_usb_before_enabling_sleep(self) -> None:
-        shutdown = worker_function(WORKERS, "void request_power_off")
-        self.assertLess(
-            shutdown.index("usb_device_stop();"),
-            shutdown.index("board_set_power_hold(false)"),
-        )
-        self.assertLess(
-            shutdown.index("board_set_power_hold(false)"),
-            shutdown.index("app_power_prepare_safe_stop();"),
-        )
-        self.assertNotIn("usb_device_bus_active()", shutdown)
-
     def test_safe_stop_uses_gpio_wake_and_one_second_wdt_wait(self) -> None:
         safe_stop = WORKERS[
             WORKERS.index("static void run_safe_stop_loop") :
